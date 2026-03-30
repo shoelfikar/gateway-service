@@ -10,6 +10,8 @@ Nanti terhubung ke: gRPC ke `payment-service`.
 
 `DATABASE_URL` harus menunjuk ke database `payment_gateway` dengan user bernama sama. Saat mulai, service menjalankan berkas baru di `migrations/`. Database dan user-nya dibuat oleh `make databases` di payment-platform.
 
+`OTEL_EXPORTER_OTLP_ENDPOINT` adalah alamat penerima trace, misalnya `http://jaeger:4317`. Jika kosong, trace tidak dikirim, tetapi log tetap memuat `trace_id`.
+
 ```bash
 make test
 make lint

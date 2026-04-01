@@ -1,0 +1,258 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/modules/postgres"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
+	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
+	"github.com/shoelfikar/payment-shared/kit/db"
+)
+
+// payments is payment-service. It keeps the last request.
+type payments struct {
+	created  *paymentv1.CreatePaymentRequest
+	got      *paymentv1.GetPaymentRequest
+	replayed bool
+	err      error
+}
+
+var stored = &paymentv1.Payment{
+	Id: "pay1", OrderReference: "order-1", AmountIdr: 10_000, Status: paymentv1.PaymentStatus_PAYMENT_STATUS_OPEN, CheckoutToken: "token1",
+	CreatedAt: timestamppb.New(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)), ExpiresAt: timestamppb.New(time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)),
+	Attempts: []*paymentv1.Attempt{{
+		Id: "att1", Method: commonv1.Method_METHOD_QRIS, Provider: commonv1.Provider_PROVIDER_XENDIT, ReferenceId: "ref1",
+		Status: paymentv1.AttemptStatus_ATTEMPT_STATUS_NOT_CREATED, NotCreatedReason: paymentv1.NotCreatedReason_NOT_CREATED_REASON_REJECTED,
+		CreatedAt: timestamppb.New(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)), ExpiresAt: timestamppb.New(time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)),
+	}},
+}
+
+const storedJSON = `{"id":"pay1","order_reference":"order-1","amount_idr":10000,"status":"open","checkout_url":"https://pay.example.com/token1","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z",` +
+	`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z"}]}` + "\n"
+
+func (p *payments) CreatePayment(_ context.Context, r *paymentv1.CreatePaymentRequest, _ ...grpc.CallOption) (*paymentv1.CreatePaymentResponse, error) {
+	p.created = r
+	return &paymentv1.CreatePaymentResponse{Payment: stored, Replayed: p.replayed}, p.err
+}
+
+func (p *payments) GetPayment(_ context.Context, r *paymentv1.GetPaymentRequest, _ ...grpc.CallOption) (*paymentv1.GetPaymentResponse, error) {
+	p.got = r
+	return &paymentv1.GetPaymentResponse{Payment: stored}, p.err
+}
+
+const body = `{"order_reference":"order-1","amount_idr":10000,"method":"qris"}`
+
+// call sends a request with a good API key. Header values replace the default,
+// and "none" removes it.
+func call(p *payments, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	(&api{payments: p, checkoutURL: "https://pay.example.com/", merchantOf: func(_ context.Context, key string) (string, error) {
+		switch key {
+		case "good":
+			return "m1", nil
+		case "broken":
+			return "", errors.New("no database")
+		}
+		return "", errNoMerchant
+	}}).routes(mux)
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer good")
+	r.Header.Set("Idempotency-Key", "key-1")
+	for k, v := range headers {
+		r.Header.Set(k, v)
+		if v == "none" {
+			r.Header.Del(k)
+		}
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	return w
+}
+
+func TestCreatePayment(t *testing.T) {
+	p := &payments{}
+	w := call(p, "POST", "/v1/payments", body, nil)
+	if w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "" {
+		t.Errorf("got %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	hash := sha256.Sum256([]byte("POST /v1/payments\n" + body))
+	want := &paymentv1.CreatePaymentRequest{MerchantId: "m1", IdempotencyKey: "key-1", RequestHash: hash[:], OrderReference: "order-1", AmountIdr: 10_000, Method: commonv1.Method_METHOD_QRIS}
+	if !proto.Equal(p.created, want) {
+		t.Errorf("got %v", p.created)
+	}
+	p.replayed = true
+	if w := call(p, "POST", "/v1/payments", body, nil); w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "true" {
+		t.Errorf("replayed: got %d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	order := func(v string) string { return strings.Replace(body, "order-1", v, 1) }
+	amount := func(v string) string { return strings.Replace(body, "10000", v, 1) }
+	for name, tt := range map[string]struct {
+		body    string
+		headers map[string]string
+		code    int
+	}{
+		"no idempotency key":      {body, map[string]string{"Idempotency-Key": "none"}, 400},
+		"empty idempotency key":   {body, map[string]string{"Idempotency-Key": ""}, 400},
+		"key of 256 characters":   {body, map[string]string{"Idempotency-Key": strings.Repeat("k", 256)}, 400},
+		"key with other bytes":    {body, map[string]string{"Idempotency-Key": "\xff"}, 400},
+		"key of 255 characters":   {body, map[string]string{"Idempotency-Key": strings.Repeat("k", 255)}, 201},
+		"no API key":              {body, map[string]string{"Authorization": "none"}, 401},
+		"wrong API key":           {body, map[string]string{"Authorization": "Bearer bad"}, 401},
+		"no database for keys":    {body, map[string]string{"Authorization": "Bearer broken"}, 503},
+		"not JSON":                {"x", nil, 400},
+		"two values":              {body + body, nil, 400},
+		"unknown field":           {strings.Replace(body, "{", `{"currency":"USD",`, 1), nil, 400},
+		"too large":               {body + strings.Repeat(" ", 64<<10), nil, 400},
+		"no order":                {order(""), nil, 400},
+		"order of 101 characters": {order(strings.Repeat("é", 101)), nil, 400},
+		"order of 100 characters": {order(strings.Repeat("é", 100)), nil, 201},
+		"order with a zero byte":  {order(`\u0000`), nil, 400},
+		"fraction":                {amount("10000.5"), nil, 400},
+		"text amount":             {amount(`"10000"`), nil, 400},
+		"zero":                    {amount("0"), nil, 400},
+		"negative":                {amount("-1"), nil, 400},
+		"smallest":                {amount("1"), nil, 201},
+		"largest":                 {amount("10000000"), nil, 201},
+		"too much":                {amount("10000001"), nil, 400},
+		"another method":          {strings.Replace(body, "qris", "va", 1), nil, 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &payments{}
+			w := call(p, "POST", "/v1/payments", tt.body, tt.headers)
+			if w.Code != tt.code || (p.created != nil) != (tt.code == 201) || !json.Valid(w.Body.Bytes()) {
+				t.Errorf("got %d %s, sent %v", w.Code, w.Body, p.created)
+			}
+			if w.Code == 401 && w.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Errorf("headers %v", w.Header())
+			}
+		})
+	}
+}
+
+func TestCallErrors(t *testing.T) {
+	refused := func(code codes.Code, reason paymentv1.ErrorReason) error {
+		s, err := status.New(code, "secret detail").WithDetails(&errdetails.ErrorInfo{Reason: reason.String(), Metadata: map[string]string{"payment_id": "pay1"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Err()
+	}
+	for _, tt := range []struct {
+		err        error
+		code       int
+		name       string
+		paymentID  string
+		retryAfter string
+	}{
+		{refused(codes.AlreadyExists, paymentv1.ErrorReason_ERROR_REASON_ORDER_REFERENCE_USED), 409, "order_reference_used", "pay1", ""},
+		{refused(codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REQUEST_IN_PROGRESS), 409, "request_in_progress", "", "2"},
+		{refused(codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_IDEMPOTENCY_KEY_REUSED), 422, "idempotency_key_reused", "", ""},
+		{refused(codes.Unavailable, paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE), 503, "providers_unavailable", "", ""},
+		{status.Error(codes.Unavailable, "secret detail"), 503, "unavailable", "", ""},
+		{status.Error(codes.DeadlineExceeded, "secret detail"), 503, "unavailable", "", ""},
+		{status.Error(codes.NotFound, "secret detail"), 404, "not_found", "", ""},
+		{status.Error(codes.Internal, "secret detail"), 500, "internal_error", "", ""},
+	} {
+		w := call(&payments{err: tt.err}, "POST", "/v1/payments", body, nil)
+		var got errorJSON
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != tt.code || got.Error.Code != tt.name || got.Error.PaymentID != tt.paymentID || w.Header().Get("Retry-After") != tt.retryAfter || strings.Contains(w.Body.String(), "secret") {
+			t.Errorf("%v: got %d %v %s", tt.err, w.Code, w.Header(), w.Body)
+		}
+	}
+}
+
+func TestGetPayment(t *testing.T) {
+	p := &payments{}
+	w := call(p, "GET", "/v1/payments/pay1", "", nil)
+	if w.Code != 200 || w.Body.String() != storedJSON || !proto.Equal(p.got, &paymentv1.GetPaymentRequest{MerchantId: "m1", PaymentId: "pay1"}) {
+		t.Errorf("got %d %s, sent %v", w.Code, w.Body, p.got)
+	}
+	if w := call(&payments{}, "GET", "/v1/payments/pay1", "", map[string]string{"Authorization": "Bearer bad"}); w.Code != 401 {
+		t.Errorf("got %d", w.Code)
+	}
+	if w := call(&payments{err: status.Error(codes.NotFound, "")}, "GET", "/v1/payments/%ff", "", nil); w.Code != 404 {
+		t.Errorf("got %d", w.Code)
+	}
+}
+
+// TestAPIKeys needs Docker. It is skipped only if there is none and DOCKER_HOST
+// does not ask for one.
+func TestAPIKeys(t *testing.T) {
+	if os.Getenv("DOCKER_HOST") == "" {
+		testcontainers.SkipIfProviderIsNotHealthy(t)
+	}
+	c, err := postgres.Run(t.Context(), "postgres:17.5-alpine", postgres.BasicWaitStrategies(), testcontainers.WithCmdArgs("-c", "fsync=off"))
+	testcontainers.CleanupContainer(t, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, err := c.ConnectionString(t.Context(), "sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DATABASE_URL", url)
+	pool, err := db.Open(t.Context(), migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	create := func() (id, key string) {
+		out, err := apiKey(t.Context(), pool, []string{"create", "m1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := strings.Fields(out)
+		return f[1], f[3]
+	}
+	owner := merchantOf(pool)
+	oldID, old := create()
+	_, fresh := create()
+	for _, key := range []string{old, fresh} {
+		if m, err := owner(t.Context(), key); err != nil || m != "m1" {
+			t.Errorf("got %q, %v", m, err)
+		}
+	}
+	if _, err := apiKey(t.Context(), pool, []string{"revoke", oldID}); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{old, "", "pgw_wrong"} {
+		if m, err := owner(t.Context(), key); !errors.Is(err, errNoMerchant) {
+			t.Errorf("got %q, %v", m, err)
+		}
+	}
+	if m, err := owner(t.Context(), fresh); err != nil || m != "m1" {
+		t.Errorf("the other key: got %q, %v", m, err)
+	}
+	for _, args := range [][]string{{}, {"create"}, {"create", ""}, {"revoke", oldID}, {"revoke", "x"}} {
+		if out, err := apiKey(t.Context(), pool, args); err == nil {
+			t.Errorf("%v: got %q", args, out)
+		}
+	}
+	var leaked bool
+	if err := pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM api_keys k WHERE k::text LIKE '%' || $1 || '%')", fresh).Scan(&leaked); err != nil || leaked {
+		t.Errorf("the key itself is stored: %v, %v", leaked, err)
+	}
+}

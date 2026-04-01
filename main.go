@@ -4,14 +4,18 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
 	"github.com/shoelfikar/payment-shared/kit/db"
+	"github.com/shoelfikar/payment-shared/kit/rpc"
 	"github.com/shoelfikar/payment-shared/kit/telemetry"
 )
 
@@ -31,19 +35,37 @@ func main() {
 		log.Fatal(err)
 	}
 	defer pool.Close()
+	if len(os.Args) > 1 && os.Args[1] == "api-key" {
+		out, err := apiKey(ctx, pool, os.Args[2:])
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(out)
+		return
+	}
+	conn, err := rpc.Dial("payment-service:9090")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+	checkout := os.Getenv("CHECKOUT_URL")
+	if checkout == "" {
+		log.Fatal("CHECKOUT_URL is empty")
+	}
 	l, err := net.Listen("tcp", ":8080")
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := serve(ctx, l); err != nil {
+	if err := serve(ctx, l, &api{merchantOf: merchantOf(pool), payments: paymentv1.NewPaymentServiceClient(conn), checkoutURL: checkout}); err != nil {
 		log.Fatal(err)
 	}
 }
 
 // serve runs until ctx ends, then lets open requests finish.
-func serve(ctx context.Context, l net.Listener) error {
+func serve(ctx context.Context, l net.Listener, a *api) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+	a.routes(mux)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 
 	failed := make(chan error, 1)

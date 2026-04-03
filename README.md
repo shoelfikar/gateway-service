@@ -4,11 +4,11 @@ REST publik untuk merchant, halaman bayar, dan dashboard. Service ini juga menan
 
 Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang sebagai submodule di [payment-platform](https://github.com/shoelfikar/payment-platform), yang memuat cara menjalankan seluruh sistem.
 
-> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran untuk QRIS. Login, dashboard, dan rate limit belum ada.
+> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS. Login, dashboard, dan rate limit belum ada.
 
 ## API
 
-Tiap permintaan memakai API key di header `Authorization: Bearer <key>`. Key dibuat dan dicabut lewat perintah di bawah. Key hanya ditampilkan satu kali, dan database hanya menyimpan hash-nya.
+Tiap permintaan ke `/v1/payments` memakai API key di header `Authorization: Bearer <key>`. Key dibuat dan dicabut lewat perintah di bawah. Key hanya ditampilkan satu kali, dan database hanya menyimpan hash-nya.
 
 ```bash
 gateway-service api-key create <ID merchant>
@@ -57,6 +57,18 @@ Key disimpan 30 hari. Setelah itu, `order_reference` yang sama tetap ditolak, se
 | `expired` | Batas waktu habis. Uang yang datang terlambat tetap mengubahnya menjadi `paid` |
 
 Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan kegagalan, jadi jangan membuat pesanan baru karenanya.
+
+### Data halaman bayar
+
+`GET /v1/checkout/{token}` dipakai oleh halaman bayar di `payment-dashboard`, tanpa API key. Token acak di alamatnya adalah satu-satunya bukti akses, jadi jangan menulisnya di log. Jawabannya tidak memuat ID maupun nama provider.
+
+| `state` | Arti |
+|---|---|
+| `ready` | `qr_string` bisa dibayar |
+| `preparing` | Kode masih dibuat, atau hasilnya sedang dicari |
+| `unavailable` | Tidak ada kode yang bisa dibayar |
+| `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
+| `paid` | Lunas |
 
 ## Konfigurasi
 

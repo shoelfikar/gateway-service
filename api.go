@@ -40,6 +40,7 @@ type api struct {
 func (a *api) routes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/payments", a.authenticated(a.createPayment))
 	mux.Handle("GET /v1/payments/{id}", a.authenticated(a.getPayment))
+	mux.HandleFunc("GET /v1/checkout/{token}", a.getCheckout)
 }
 
 func (a *api) authenticated(next func(w http.ResponseWriter, r *http.Request, merchantID string)) http.Handler {

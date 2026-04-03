@@ -30,6 +30,7 @@ import (
 type payments struct {
 	created  *paymentv1.CreatePaymentRequest
 	got      *paymentv1.GetPaymentRequest
+	token    string
 	replayed bool
 	err      error
 }
@@ -55,6 +56,11 @@ func (p *payments) CreatePayment(_ context.Context, r *paymentv1.CreatePaymentRe
 func (p *payments) GetPayment(_ context.Context, r *paymentv1.GetPaymentRequest, _ ...grpc.CallOption) (*paymentv1.GetPaymentResponse, error) {
 	p.got = r
 	return &paymentv1.GetPaymentResponse{Payment: stored}, p.err
+}
+
+func (p *payments) GetCheckout(_ context.Context, r *paymentv1.GetCheckoutRequest, _ ...grpc.CallOption) (*paymentv1.GetCheckoutResponse, error) {
+	p.token = r.GetCheckoutToken()
+	return &paymentv1.GetCheckoutResponse{Payment: stored}, p.err
 }
 
 const body = `{"order_reference":"order-1","amount_idr":10000,"method":"qris"}`

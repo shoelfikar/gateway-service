@@ -4,7 +4,7 @@ REST publik untuk merchant, halaman bayar, dan dashboard. Service ini juga menan
 
 Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang sebagai submodule di [payment-platform](https://github.com/shoelfikar/payment-platform), yang memuat cara menjalankan seluruh sistem.
 
-> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS. Login, dashboard, dan rate limit belum ada.
+> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
 
 ## API
 
@@ -69,6 +69,26 @@ Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan ke
 | `unavailable` | Tidak ada kode yang bisa dibayar |
 | `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
 | `paid` | Lunas |
+
+### API admin
+
+Endpoint ini dipakai oleh `payment-dashboard`. Admin dibuat lewat perintah, dan password acaknya hanya tampil satu kali. `reset-password` mengganti password dan mengakhiri semua sesi admin itu.
+
+```bash
+gateway-service admin create <email>
+gateway-service admin reset-password <email>
+```
+
+| Endpoint | Kegunaan |
+|---|---|
+| `POST /v1/admin/session` | Login dengan `email` dan `password`. Jawaban 201 memuat `token` dan `expires_at` |
+| `DELETE /v1/admin/session` | Logout |
+| `GET /v1/admin/payments` | 50 pembayaran terbaru. Filter: `status`, `method`, `provider`. Jika `more` bernilai `true`, kirim ID terakhir di `after` |
+| `GET /v1/admin/payments/{id}` | Satu pembayaran |
+
+Selain login, tiap permintaan memakai `Authorization: Bearer <token>`. Sesi berlaku 12 jam, dan database hanya menyimpan hash token-nya. Password disimpan sebagai hash argon2id, yang dihitung satu per satu supaya banyak login sekaligus tidak menghabiskan memori.
+
+Isi pembayarannya sama dengan `/v1/payments`. Tiap percobaan ditambah `reference_id`, `provider_transaction_id`, dan `unknown_at`, yaitu waktu saat hasilnya mulai tidak diketahui.
 
 ## Konfigurasi
 

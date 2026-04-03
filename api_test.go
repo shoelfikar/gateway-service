@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -31,6 +32,8 @@ type payments struct {
 	created  *paymentv1.CreatePaymentRequest
 	got      *paymentv1.GetPaymentRequest
 	token    string
+	listed   *paymentv1.AdminListPaymentsRequest
+	adminGot string
 	replayed bool
 	err      error
 }
@@ -63,13 +66,26 @@ func (p *payments) GetCheckout(_ context.Context, r *paymentv1.GetCheckoutReques
 	return &paymentv1.GetCheckoutResponse{Payment: stored}, p.err
 }
 
+func (p *payments) AdminListPayments(_ context.Context, r *paymentv1.AdminListPaymentsRequest, _ ...grpc.CallOption) (*paymentv1.AdminListPaymentsResponse, error) {
+	p.listed = r
+	if r.GetStatus() == paymentv1.PaymentStatus_PAYMENT_STATUS_EXPIRED {
+		return &paymentv1.AdminListPaymentsResponse{}, p.err
+	}
+	return &paymentv1.AdminListPaymentsResponse{Payments: []*paymentv1.Payment{stored}, More: true}, p.err
+}
+
+func (p *payments) AdminGetPayment(_ context.Context, r *paymentv1.AdminGetPaymentRequest, _ ...grpc.CallOption) (*paymentv1.AdminGetPaymentResponse, error) {
+	p.adminGot = r.GetPaymentId()
+	return &paymentv1.AdminGetPaymentResponse{Payment: stored}, p.err
+}
+
 const body = `{"order_reference":"order-1","amount_idr":10000,"method":"qris"}`
 
 // call sends a request with a good API key. Header values replace the default,
 // and "none" removes it.
 func call(p *payments, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	mux := http.NewServeMux()
-	(&api{payments: p, checkoutURL: "https://pay.example.com/", merchantOf: func(_ context.Context, key string) (string, error) {
+	(&api{payments: p, admins: fakeAdmins{}, checkoutURL: "https://pay.example.com/", merchantOf: func(_ context.Context, key string) (string, error) {
 		switch key {
 		case "good":
 			return "m1", nil
@@ -204,9 +220,9 @@ func TestGetPayment(t *testing.T) {
 	}
 }
 
-// TestAPIKeys needs Docker. It is skipped only if there is none and DOCKER_HOST
+// testDB needs Docker. The test is skipped only if there is none and DOCKER_HOST
 // does not ask for one.
-func TestAPIKeys(t *testing.T) {
+func testDB(t *testing.T) *pgxpool.Pool {
 	if os.Getenv("DOCKER_HOST") == "" {
 		testcontainers.SkipIfProviderIsNotHealthy(t)
 	}
@@ -224,7 +240,12 @@ func TestAPIKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func TestAPIKeys(t *testing.T) {
+	pool := testDB(t)
 	create := func() (id, key string) {
 		out, err := apiKey(t.Context(), pool, []string{"create", "m1"})
 		if err != nil {

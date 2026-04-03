@@ -33,35 +33,53 @@ const maxQRIS = 10_000_000
 
 type api struct {
 	merchantOf  func(ctx context.Context, key string) (string, error)
+	admins      sessions
 	payments    paymentv1.PaymentServiceClient
 	checkoutURL string // the token of the payment comes after it
 }
 
-func (a *api) routes(mux *http.ServeMux) {
-	mux.Handle("POST /v1/payments", a.authenticated(a.createPayment))
-	mux.Handle("GET /v1/payments/{id}", a.authenticated(a.getPayment))
-	mux.HandleFunc("GET /v1/checkout/{token}", a.getCheckout)
+// sessions is what the admin routes need from admins.
+type sessions interface {
+	login(ctx context.Context, email, password string) (token string, expires time.Time, err error)
+	owner(ctx context.Context, token string) (adminID string, err error)
+	logout(ctx context.Context, token string) error
 }
 
-func (a *api) authenticated(next func(w http.ResponseWriter, r *http.Request, merchantID string)) http.Handler {
+func (a *api) routes(mux *http.ServeMux) {
+	mux.Handle("POST /v1/payments", a.authenticated(a.merchantOf, a.createPayment))
+	mux.Handle("GET /v1/payments/{id}", a.authenticated(a.merchantOf, a.getPayment))
+	mux.HandleFunc("GET /v1/checkout/{token}", a.getCheckout)
+
+	mux.HandleFunc("POST /v1/admin/session", a.startSession)
+	mux.HandleFunc("DELETE /v1/admin/session", a.endSession)
+	mux.Handle("GET /v1/admin/payments", a.authenticated(a.admins.owner, a.adminListPayments))
+	mux.Handle("GET /v1/admin/payments/{id}", a.authenticated(a.admins.owner, a.adminGetPayment))
+}
+
+func bearer(r *http.Request) string {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return token
+}
+
+// authenticated passes on who owns the API key or the session in the request.
+func (a *api) authenticated(ownerOf func(ctx context.Context, token string) (string, error), next func(w http.ResponseWriter, r *http.Request, owner string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
 		defer cancel()
 		ctx, span := otel.Tracer("gateway-service").Start(ctx, r.Pattern)
 		defer span.End()
-		key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		merchantID, err := a.merchantOf(ctx, key)
-		if errors.Is(err, errNoMerchant) {
+		owner, err := ownerOf(ctx, bearer(r))
+		if errors.Is(err, errNoMerchant) || errors.Is(err, errNoSession) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
 			return
 		}
 		if err != nil {
-			slog.ErrorContext(ctx, "cannot check an API key", "err", err)
+			slog.ErrorContext(ctx, "cannot check an API key or a session", "err", err)
 			writeError(w, http.StatusServiceUnavailable, "unavailable", "try again later")
 			return
 		}
-		next(w, r.WithContext(ctx), merchantID)
+		next(w, r.WithContext(ctx), owner)
 	})
 }
 

@@ -43,6 +43,14 @@ func main() {
 		fmt.Println(out)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		out, err := admins{pool}.command(ctx, os.Args[2:])
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(out)
+		return
+	}
 	conn, err := rpc.Dial("payment-service:9090")
 	if err != nil {
 		log.Fatal(err)
@@ -56,7 +64,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := serve(ctx, l, &api{merchantOf: merchantOf(pool), payments: paymentv1.NewPaymentServiceClient(conn), checkoutURL: checkout}); err != nil {
+	if err := serve(ctx, l, &api{merchantOf: merchantOf(pool), admins: admins{pool}, payments: paymentv1.NewPaymentServiceClient(conn), checkoutURL: checkout}); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -1,0 +1,251 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"go.opentelemetry.io/otel"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
+	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
+	"github.com/shoelfikar/payment-shared/kit/telemetry"
+)
+
+// callTimeout is longer than the 30 seconds that payment-service needs at most
+// for a provider and its database.
+const callTimeout = 35 * time.Second
+
+// https://docs.xendit.co/docs/qris
+const maxQRIS = 10_000_000
+
+type api struct {
+	merchantOf  func(ctx context.Context, key string) (string, error)
+	admins      sessions
+	payments    paymentv1.PaymentServiceClient
+	checkoutURL string // the token of the payment comes after it
+}
+
+// sessions is what the admin routes need from admins.
+type sessions interface {
+	login(ctx context.Context, email, password string) (token string, expires time.Time, err error)
+	owner(ctx context.Context, token string) (adminID string, err error)
+	logout(ctx context.Context, token string) error
+}
+
+func (a *api) routes(mux *http.ServeMux) {
+	mux.Handle("POST /v1/payments", a.authenticated(a.merchantOf, a.createPayment))
+	mux.Handle("GET /v1/payments/{id}", a.authenticated(a.merchantOf, a.getPayment))
+	mux.HandleFunc("GET /v1/checkout/{token}", a.getCheckout)
+
+	mux.HandleFunc("POST /v1/admin/session", a.startSession)
+	mux.HandleFunc("DELETE /v1/admin/session", a.endSession)
+	mux.Handle("GET /v1/admin/payments", a.authenticated(a.admins.owner, a.adminListPayments))
+	mux.Handle("GET /v1/admin/payments/{id}", a.authenticated(a.admins.owner, a.adminGetPayment))
+}
+
+func bearer(r *http.Request) string {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return token
+}
+
+// authenticated passes on who owns the API key or the session in the request.
+func (a *api) authenticated(ownerOf func(ctx context.Context, token string) (string, error), next func(w http.ResponseWriter, r *http.Request, owner string)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
+		defer cancel()
+		ctx, span := otel.Tracer("gateway-service").Start(ctx, r.Pattern)
+		defer span.End()
+		owner, err := ownerOf(ctx, bearer(r))
+		if errors.Is(err, errNoMerchant) || errors.Is(err, errNoSession) {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
+			return
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "cannot check an API key or a session", "err", err)
+			writeError(w, http.StatusServiceUnavailable, "unavailable", "try again later")
+			return
+		}
+		next(w, r.WithContext(ctx), owner)
+	})
+}
+
+func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID string) {
+	bad := func(message string) { writeError(w, http.StatusBadRequest, "invalid_request", message) }
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 || len(keys[0]) < 1 || len(keys[0]) > 255 || strings.ContainsFunc(keys[0], func(c rune) bool { return c < ' ' || c > '~' }) {
+		bad("send one Idempotency-Key header with 1 to 255 ASCII characters")
+		return
+	}
+	// A client that sends its body slowly must not hold a connection for long.
+	conn := http.NewResponseController(w)
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		bad("the body is too large or incomplete")
+		return
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+
+	var in struct {
+		OrderReference string `json:"order_reference"`
+		AmountIDR      int64  `json:"amount_idr"`
+		Method         string `json:"method"`
+	}
+	d := json.NewDecoder(strings.NewReader(string(body)))
+	d.DisallowUnknownFields() // a misspelled field must not be ignored
+	if err := d.Decode(&in); err != nil {
+		bad("the body must be a JSON object with order_reference, amount_idr as a whole number, and method")
+		return
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		bad("the body has more than one JSON value")
+		return
+	}
+	switch {
+	case in.OrderReference == "" || utf8.RuneCountInString(in.OrderReference) > 100 || strings.ContainsFunc(in.OrderReference, unicode.IsControl):
+		bad("order_reference must have 1 to 100 characters")
+		return
+	case in.Method != "qris":
+		bad("method must be qris")
+		return
+	case in.AmountIDR < 1 || in.AmountIDR > maxQRIS:
+		bad(fmt.Sprintf("amount_idr must be 1 to %d", maxQRIS))
+		return
+	}
+
+	hash := sha256.Sum256(fmt.Appendf(nil, "%s %s\n%s", r.Method, r.URL.Path, body))
+	res, err := a.payments.CreatePayment(r.Context(), &paymentv1.CreatePaymentRequest{
+		MerchantId: merchantID, IdempotencyKey: keys[0], RequestHash: hash[:],
+		OrderReference: in.OrderReference, AmountIdr: in.AmountIDR, Method: commonv1.Method_METHOD_QRIS,
+	})
+	if err != nil {
+		writeCallError(w, r, err)
+		return
+	}
+	slog.InfoContext(telemetry.With(r.Context(), "payment_id", res.GetPayment().GetId()), "payment created", "replayed", res.GetReplayed())
+	if res.GetReplayed() {
+		w.Header().Set("Idempotent-Replayed", "true")
+	}
+	writeJSON(w, http.StatusCreated, a.render(res.GetPayment()))
+}
+
+func (a *api) getPayment(w http.ResponseWriter, r *http.Request, merchantID string) {
+	res, err := a.payments.GetPayment(r.Context(), &paymentv1.GetPaymentRequest{MerchantId: merchantID, PaymentId: strings.ToValidUTF8(r.PathValue("id"), "")})
+	if err != nil {
+		writeCallError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.render(res.GetPayment()))
+}
+
+type paymentJSON struct {
+	ID             string        `json:"id"`
+	OrderReference string        `json:"order_reference"`
+	AmountIDR      int64         `json:"amount_idr"`
+	Status         string        `json:"status"`
+	CheckoutURL    string        `json:"checkout_url"`
+	CreatedAt      time.Time     `json:"created_at"`
+	ExpiresAt      time.Time     `json:"expires_at"`
+	Attempts       []attemptJSON `json:"attempts"`
+}
+
+type attemptJSON struct {
+	ID               string    `json:"id"`
+	Method           string    `json:"method"`
+	Provider         string    `json:"provider"`
+	Status           string    `json:"status"`
+	NotCreatedReason string    `json:"not_created_reason,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	ExpiresAt        time.Time `json:"expires_at"`
+}
+
+func (a *api) render(p *paymentv1.Payment) paymentJSON {
+	name := func(enum fmt.Stringer, prefix string) string {
+		return strings.ToLower(strings.TrimPrefix(enum.String(), prefix))
+	}
+	out := paymentJSON{
+		ID: p.GetId(), OrderReference: p.GetOrderReference(), AmountIDR: p.GetAmountIdr(), Status: name(p.GetStatus(), "PAYMENT_STATUS_"),
+		CheckoutURL: a.checkoutURL + p.GetCheckoutToken(), CreatedAt: p.GetCreatedAt().AsTime(), ExpiresAt: p.GetExpiresAt().AsTime(),
+	}
+	for _, t := range p.GetAttempts() {
+		j := attemptJSON{
+			ID: t.GetId(), Method: name(t.GetMethod(), "METHOD_"), Provider: name(t.GetProvider(), "PROVIDER_"), Status: name(t.GetStatus(), "ATTEMPT_STATUS_"),
+			CreatedAt: t.GetCreatedAt().AsTime(), ExpiresAt: t.GetExpiresAt().AsTime(),
+		}
+		if t.GetNotCreatedReason() != paymentv1.NotCreatedReason_NOT_CREATED_REASON_UNSPECIFIED {
+			j.NotCreatedReason = name(t.GetNotCreatedReason(), "NOT_CREATED_REASON_")
+		}
+		out.Attempts = append(out.Attempts, j)
+	}
+	return out
+}
+
+// writeCallError turns an error of payment-service into an HTTP answer.
+func writeCallError(w http.ResponseWriter, r *http.Request, err error) {
+	s := status.Convert(err)
+	for _, d := range s.Details() {
+		info, ok := d.(*errdetails.ErrorInfo)
+		if !ok {
+			continue
+		}
+		switch info.GetReason() {
+		case paymentv1.ErrorReason_ERROR_REASON_ORDER_REFERENCE_USED.String():
+			writeJSON(w, http.StatusConflict, errorJSON{errorBody{"order_reference_used", "this order already has a payment", info.GetMetadata()["payment_id"]}})
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REQUEST_IN_PROGRESS.String():
+			w.Header().Set("Retry-After", "2")
+			writeError(w, http.StatusConflict, "request_in_progress", "the first request with this Idempotency-Key is not finished")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_IDEMPOTENCY_KEY_REUSED.String():
+			writeError(w, http.StatusUnprocessableEntity, "idempotency_key_reused", "this Idempotency-Key belongs to a different request")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE.String():
+			writeError(w, http.StatusServiceUnavailable, "providers_unavailable", "no payment provider is available, repeat the request with the same Idempotency-Key")
+			return
+		}
+	}
+	switch s.Code() {
+	case codes.NotFound:
+		writeError(w, http.StatusNotFound, "not_found", "no such payment")
+	case codes.Unavailable, codes.DeadlineExceeded:
+		slog.WarnContext(r.Context(), "payment-service is not available", "err", err)
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "try again later, with the same Idempotency-Key")
+	default:
+		slog.ErrorContext(r.Context(), "payment-service failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "try again later, with the same Idempotency-Key")
+	}
+}
+
+type errorJSON struct {
+	Error errorBody `json:"error"`
+}
+
+type errorBody struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	PaymentID string `json:"payment_id,omitempty"`
+}
+
+func writeError(w http.ResponseWriter, code int, name, message string) {
+	writeJSON(w, code, errorJSON{errorBody{Code: name, Message: message}})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v) // the client is gone if this fails
+}

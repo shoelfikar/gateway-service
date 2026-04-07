@@ -1,0 +1,87 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
+	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
+)
+
+func TestGetCheckout(t *testing.T) {
+	noKey := map[string]string{"Authorization": ""}
+	p := &payments{}
+	w := call(p, "GET", "/v1/checkout/ABC234", "", noKey)
+	// Whatever the time is, a customer must not see IDs or providers.
+	want := `{"state":"` + checkout(stored, time.Now()).State + `","order_reference":"order-1","amount_idr":10000,"expires_at":"2026-12-29T01:00:00Z"}` + "\n"
+	if w.Code != 200 || w.Body.String() != want || p.token != "ABC234" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("got %d %s, sent %q", w.Code, w.Body, p.token)
+	}
+	for _, token := range []string{"abc", "%00", "A%2FB", "A1"} {
+		p := &payments{}
+		if w := call(p, "GET", "/v1/checkout/"+token, "", noKey); w.Code != 404 || p.token != "" {
+			t.Errorf("%s: got %d, sent %q", token, w.Code, p.token)
+		}
+	}
+	for code, want := range map[codes.Code]int{codes.NotFound: 404, codes.Unavailable: 503} {
+		if w := call(&payments{err: status.Error(code, "")}, "GET", "/v1/checkout/ABC", "", noKey); w.Code != want {
+			t.Errorf("%s: got %d", code, w.Code)
+		}
+	}
+}
+
+func TestCheckoutState(t *testing.T) {
+	const (
+		open    = paymentv1.PaymentStatus_PAYMENT_STATUS_OPEN
+		paid    = paymentv1.PaymentStatus_PAYMENT_STATUS_PAID
+		expired = paymentv1.PaymentStatus_PAYMENT_STATUS_EXPIRED
+
+		sending    = paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING
+		unknown    = paymentv1.AttemptStatus_ATTEMPT_STATUS_UNKNOWN
+		pending    = paymentv1.AttemptStatus_ATTEMPT_STATUS_PENDING
+		paidA      = paymentv1.AttemptStatus_ATTEMPT_STATUS_PAID
+		failed     = paymentv1.AttemptStatus_ATTEMPT_STATUS_FAILED
+		notCreated = paymentv1.AttemptStatus_ATTEMPT_STATUS_NOT_CREATED
+	)
+	now := time.Now()
+	attempt := func(s paymentv1.AttemptStatus, qr string) *paymentv1.Attempt {
+		a := &paymentv1.Attempt{Status: s, ExpiresAt: timestamppb.New(now.Add(time.Hour))}
+		if qr != "" {
+			a.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_QrString{QrString: qr}}
+		}
+		return a
+	}
+	over := attempt(pending, "over")
+	over.ExpiresAt = timestamppb.New(now)
+	for name, c := range map[string]struct {
+		status   paymentv1.PaymentStatus
+		left     time.Duration
+		attempts []*paymentv1.Attempt
+		state    string
+		qr       string
+	}{
+		"code":                        {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a")}, stateReady, "a"},
+		"first request runs":          {open, time.Hour, []*paymentv1.Attempt{attempt(sending, "")}, statePreparing, ""},
+		"lost answer":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, "")}, statePreparing, ""},
+		"replacement":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(pending, "b")}, stateReady, "b"},
+		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(notCreated, "")}, statePreparing, ""},
+		"replacement lost, old found": {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(unknown, "")}, stateReady, "a"},
+		"both found":                  {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(pending, "b")}, stateReady, "b"},
+		"failed":                      {open, time.Hour, []*paymentv1.Attempt{attempt(failed, "a")}, stateUnavailable, ""},
+		"code is over":                {open, time.Hour, []*paymentv1.Attempt{over}, stateUnavailable, ""},
+		"wrong amount":                {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(paidA, "b"), attempt(pending, "c")}, stateUnavailable, ""},
+		"time is over":                {open, 0, []*paymentv1.Attempt{attempt(pending, "a")}, stateExpired, ""},
+		"expired":                     {expired, 0, []*paymentv1.Attempt{attempt(pending, "a")}, stateExpired, ""},
+		"paid":                        {paid, time.Hour, []*paymentv1.Attempt{attempt(paidA, "a"), attempt(pending, "b")}, statePaid, ""},
+		"paid after the end":          {paid, 0, []*paymentv1.Attempt{attempt(paidA, "a")}, statePaid, ""},
+	} {
+		got := checkout(&paymentv1.Payment{Status: c.status, ExpiresAt: timestamppb.New(now.Add(c.left)), Attempts: c.attempts}, now)
+		if got.State != c.state || got.QRString != c.qr {
+			t.Errorf("%s: got %s with %q, want %s with %q", name, got.State, got.QRString, c.state, c.qr)
+		}
+	}
+}

@@ -4,9 +4,95 @@ REST publik untuk merchant, halaman bayar, dan dashboard. Service ini juga menan
 
 Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang sebagai submodule di [payment-platform](https://github.com/shoelfikar/payment-platform), yang memuat cara menjalankan seluruh sistem.
 
-> Service ini baru berisi kerangka. Yang sudah ada hanya `GET /healthz` di port 8080.
+> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
 
-Nanti terhubung ke: gRPC ke `payment-service`.
+## API
+
+Tiap permintaan ke `/v1/payments` memakai API key di header `Authorization: Bearer <key>`. Key dibuat dan dicabut lewat perintah di bawah. Key hanya ditampilkan satu kali, dan database hanya menyimpan hash-nya.
+
+```bash
+gateway-service api-key create <ID merchant>
+gateway-service api-key revoke <ID key>
+```
+
+### Membuat pembayaran
+
+```bash
+curl -i http://127.0.0.1:18080/v1/payments \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"order_reference":"order-1","amount_idr":10000,"method":"qris"}'
+```
+
+| Field | Aturan |
+|---|---|
+| `order_reference` | 1 sampai 100 karakter. Satu pesanan hanya punya satu pembayaran |
+| `amount_idr` | Bilangan bulat rupiah, 1 sampai 10.000.000 |
+| `method` | `qris` |
+
+Jawaban 201 memuat ID pembayaran, `checkout_url`, dan daftar percobaan. Arahkan pelanggan ke `checkout_url`.
+
+`GET /v1/payments/{id}` mengembalikan bentuk yang sama dengan status terbaru.
+
+### `Idempotency-Key`
+
+Header ini wajib, dengan 1 sampai 255 karakter ASCII. Jika jawaban tidak sampai, kirim ulang permintaan yang sama persis dengan key yang sama.
+
+| Keadaan | Jawaban |
+|---|---|
+| Permintaan pertama sudah selesai | Jawaban pertama, dengan header `Idempotent-Replayed: true` |
+| Permintaan pertama masih diproses | 409 `request_in_progress` dengan `Retry-After` |
+| Key dipakai untuk isi yang berbeda | 422 `idempotency_key_reused` |
+| Pesanan sudah punya pembayaran dari key lain | 409 `order_reference_used` dengan `payment_id` |
+| Tidak ada provider yang tersedia | 503 `providers_unavailable`. Kirim ulang dengan key yang sama |
+
+Key disimpan 30 hari. Setelah itu, `order_reference` yang sama tetap ditolak, sehingga tidak ada pembayaran kedua.
+
+### Status
+
+| Status | Arti |
+|---|---|
+| `open` | Menunggu pembayaran |
+| `paid` | Lunas |
+| `expired` | Batas waktu habis. Uang yang datang terlambat tetap mengubahnya menjadi `paid` |
+
+Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan kegagalan, jadi jangan membuat pesanan baru karenanya.
+
+### Data halaman bayar
+
+`GET /v1/checkout/{token}` dipakai oleh halaman bayar di `payment-dashboard`, tanpa API key. Token acak di alamatnya adalah satu-satunya bukti akses, jadi jangan menulisnya di log. Jawabannya tidak memuat ID maupun nama provider.
+
+| `state` | Arti |
+|---|---|
+| `ready` | `qr_string` bisa dibayar |
+| `preparing` | Kode masih dibuat, atau hasilnya sedang dicari |
+| `unavailable` | Tidak ada kode yang bisa dibayar |
+| `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
+| `paid` | Lunas |
+
+### API admin
+
+Endpoint ini dipakai oleh `payment-dashboard`. Admin dibuat lewat perintah, dan password acaknya hanya tampil satu kali. `reset-password` mengganti password dan mengakhiri semua sesi admin itu.
+
+```bash
+gateway-service admin create <email>
+gateway-service admin reset-password <email>
+```
+
+| Endpoint | Kegunaan |
+|---|---|
+| `POST /v1/admin/session` | Login dengan `email` dan `password`. Jawaban 201 memuat `token` dan `expires_at` |
+| `DELETE /v1/admin/session` | Logout |
+| `GET /v1/admin/payments` | 50 pembayaran terbaru. Filter: `status`, `method`, `provider`. Jika `more` bernilai `true`, kirim ID terakhir di `after` |
+| `GET /v1/admin/payments/{id}` | Satu pembayaran |
+
+Selain login, tiap permintaan memakai `Authorization: Bearer <token>`. Sesi berlaku 12 jam, dan database hanya menyimpan hash token-nya. Password disimpan sebagai hash argon2id, yang dihitung satu per satu supaya banyak login sekaligus tidak menghabiskan memori.
+
+Isi pembayarannya sama dengan `/v1/payments`. Tiap percobaan ditambah `reference_id`, `provider_transaction_id`, dan `unknown_at`, yaitu waktu saat hasilnya mulai tidak diketahui.
+
+## Konfigurasi
+
+Service memanggil `payment-service` lewat gRPC dengan mTLS. `TLS_DIR` harus menunjuk ke folder berisi `tls.crt`, `tls.key`, dan `ca.crt`. `CHECKOUT_URL` adalah awal alamat halaman bayar, dan token pembayaran ditambahkan di belakangnya.
 
 `DATABASE_URL` harus menunjuk ke database `payment_gateway` dengan user bernama sama. Saat mulai, service menjalankan berkas baru di `migrations/`. Database dan user-nya dibuat oleh `make databases` di payment-platform.
 

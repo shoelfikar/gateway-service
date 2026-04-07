@@ -28,8 +28,14 @@ import (
 // for a provider and its database.
 const callTimeout = 35 * time.Second
 
-// https://docs.xendit.co/docs/qris
-const maxQRIS = 10_000_000
+// methods are the ones a merchant can ask for, with their limits at Xendit.
+var methods = map[string]struct {
+	id       commonv1.Method
+	min, max int64
+}{
+	"qris": {commonv1.Method_METHOD_QRIS, 1, 10_000_000},    // https://docs.xendit.co/docs/qris
+	"va":   {commonv1.Method_METHOD_VA, 10_000, 50_000_000}, // https://docs.xendit.co/docs/bca-virtual-account
+}
 
 type api struct {
 	merchantOf  func(ctx context.Context, key string) (string, error)
@@ -115,22 +121,23 @@ func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID s
 		bad("the body has more than one JSON value")
 		return
 	}
+	method, known := methods[in.Method]
 	switch {
 	case in.OrderReference == "" || utf8.RuneCountInString(in.OrderReference) > 100 || strings.ContainsFunc(in.OrderReference, unicode.IsControl):
 		bad("order_reference must have 1 to 100 characters")
 		return
-	case in.Method != "qris":
-		bad("method must be qris")
+	case !known:
+		bad("method must be qris or va")
 		return
-	case in.AmountIDR < 1 || in.AmountIDR > maxQRIS:
-		bad(fmt.Sprintf("amount_idr must be 1 to %d", maxQRIS))
+	case in.AmountIDR < method.min || in.AmountIDR > method.max:
+		bad(fmt.Sprintf("amount_idr must be %d to %d for %s", method.min, method.max, in.Method))
 		return
 	}
 
 	hash := sha256.Sum256(fmt.Appendf(nil, "%s %s\n%s", r.Method, r.URL.Path, body))
 	res, err := a.payments.CreatePayment(r.Context(), &paymentv1.CreatePaymentRequest{
 		MerchantId: merchantID, IdempotencyKey: keys[0], RequestHash: hash[:],
-		OrderReference: in.OrderReference, AmountIdr: in.AmountIDR, Method: commonv1.Method_METHOD_QRIS,
+		OrderReference: in.OrderReference, AmountIdr: in.AmountIDR, Method: method.id,
 	})
 	if err != nil {
 		writeCallError(w, r, err)
@@ -173,21 +180,23 @@ type attemptJSON struct {
 	ExpiresAt        time.Time `json:"expires_at"`
 }
 
+// enumName gives METHOD_VA the name va.
+func enumName(enum fmt.Stringer, prefix string) string {
+	return strings.ToLower(strings.TrimPrefix(enum.String(), prefix))
+}
+
 func (a *api) render(p *paymentv1.Payment) paymentJSON {
-	name := func(enum fmt.Stringer, prefix string) string {
-		return strings.ToLower(strings.TrimPrefix(enum.String(), prefix))
-	}
 	out := paymentJSON{
-		ID: p.GetId(), OrderReference: p.GetOrderReference(), AmountIDR: p.GetAmountIdr(), Status: name(p.GetStatus(), "PAYMENT_STATUS_"),
+		ID: p.GetId(), OrderReference: p.GetOrderReference(), AmountIDR: p.GetAmountIdr(), Status: enumName(p.GetStatus(), "PAYMENT_STATUS_"),
 		CheckoutURL: a.checkoutURL + p.GetCheckoutToken(), CreatedAt: p.GetCreatedAt().AsTime(), ExpiresAt: p.GetExpiresAt().AsTime(),
 	}
 	for _, t := range p.GetAttempts() {
 		j := attemptJSON{
-			ID: t.GetId(), Method: name(t.GetMethod(), "METHOD_"), Provider: name(t.GetProvider(), "PROVIDER_"), Status: name(t.GetStatus(), "ATTEMPT_STATUS_"),
+			ID: t.GetId(), Method: enumName(t.GetMethod(), "METHOD_"), Provider: enumName(t.GetProvider(), "PROVIDER_"), Status: enumName(t.GetStatus(), "ATTEMPT_STATUS_"),
 			CreatedAt: t.GetCreatedAt().AsTime(), ExpiresAt: t.GetExpiresAt().AsTime(),
 		}
 		if t.GetNotCreatedReason() != paymentv1.NotCreatedReason_NOT_CREATED_REASON_UNSPECIFIED {
-			j.NotCreatedReason = name(t.GetNotCreatedReason(), "NOT_CREATED_REASON_")
+			j.NotCreatedReason = enumName(t.GetNotCreatedReason(), "NOT_CREATED_REASON_")
 		}
 		out.Attempts = append(out.Attempts, j)
 	}

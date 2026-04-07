@@ -119,6 +119,10 @@ func TestCreatePayment(t *testing.T) {
 	if !proto.Equal(p.created, want) {
 		t.Errorf("got %v", p.created)
 	}
+	w = call(p, "POST", "/v1/payments", strings.Replace(body, "qris", "va", 1), nil)
+	if w.Code != 201 || p.created.GetMethod() != commonv1.Method_METHOD_VA || p.created.GetAmountIdr() != 10_000 {
+		t.Errorf("virtual account: got %d, sent %v", w.Code, p.created)
+	}
 	p.replayed = true
 	if w := call(p, "POST", "/v1/payments", body, nil); w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "true" {
 		t.Errorf("replayed: got %d %v %s", w.Code, w.Header(), w.Body)
@@ -128,6 +132,7 @@ func TestCreatePayment(t *testing.T) {
 func TestBadRequests(t *testing.T) {
 	order := func(v string) string { return strings.Replace(body, "order-1", v, 1) }
 	amount := func(v string) string { return strings.Replace(body, "10000", v, 1) }
+	va := func(v string) string { return strings.Replace(amount(v), "qris", "va", 1) }
 	for name, tt := range map[string]struct {
 		body    string
 		headers map[string]string
@@ -156,7 +161,12 @@ func TestBadRequests(t *testing.T) {
 		"smallest":                {amount("1"), nil, 201},
 		"largest":                 {amount("10000000"), nil, 201},
 		"too much":                {amount("10000001"), nil, 400},
-		"another method":          {strings.Replace(body, "qris", "va", 1), nil, 400},
+		"too little for a VA":     {va("9999"), nil, 400},
+		"smallest VA":             {va("10000"), nil, 201},
+		"largest VA":              {va("50000000"), nil, 201},
+		"too much for a VA":       {va("50000001"), nil, 400},
+		"another method":          {strings.Replace(body, "qris", "ovo", 1), nil, 400},
+		"no method":               {strings.Replace(body, "qris", "", 1), nil, 400},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &payments{}

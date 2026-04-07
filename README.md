@@ -4,7 +4,7 @@ REST publik untuk merchant, halaman bayar, dan dashboard. Service ini juga menan
 
 Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang sebagai submodule di [payment-platform](https://github.com/shoelfikar/payment-platform), yang memuat cara menjalankan seluruh sistem.
 
-> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
+> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS dan virtual account BCA, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
 
 ## API
 
@@ -27,8 +27,8 @@ curl -i http://127.0.0.1:18080/v1/payments \
 | Field | Aturan |
 |---|---|
 | `order_reference` | 1 sampai 100 karakter. Satu pesanan hanya punya satu pembayaran |
-| `amount_idr` | Bilangan bulat rupiah, 1 sampai 10.000.000 |
-| `method` | `qris` |
+| `amount_idr` | Bilangan bulat rupiah. 1 sampai 10.000.000 untuk `qris`, dan 10.000 sampai 50.000.000 untuk `va` |
+| `method` | `qris`, atau `va` untuk virtual account BCA |
 
 Jawaban 201 memuat ID pembayaran, `checkout_url`, dan daftar percobaan. Arahkan pelanggan ke `checkout_url`.
 
@@ -64,11 +64,13 @@ Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan ke
 
 | `state` | Arti |
 |---|---|
-| `ready` | `qr_string` bisa dibayar |
-| `preparing` | Kode masih dibuat, atau hasilnya sedang dicari |
-| `unavailable` | Tidak ada kode yang bisa dibayar |
+| `ready` | Pelanggan bisa membayar dengan `qr_string`, atau dengan `virtual_account` yang berisi `bank` dan `number` |
+| `preparing` | Kode atau nomor masih dibuat, atau hasilnya sedang dicari |
+| `unavailable` | Tidak ada kode atau nomor yang bisa dibayar |
 | `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
 | `paid` | Lunas |
+
+`method` berisi `qris` atau `va` pada `ready` dan `preparing`.
 
 ### API admin
 

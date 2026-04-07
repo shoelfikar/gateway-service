@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -49,12 +50,17 @@ func TestCheckoutState(t *testing.T) {
 	)
 	now := time.Now()
 	attempt := func(s paymentv1.AttemptStatus, qr string) *paymentv1.Attempt {
-		a := &paymentv1.Attempt{Status: s, ExpiresAt: timestamppb.New(now.Add(time.Hour))}
+		a := &paymentv1.Attempt{Status: s, Method: commonv1.Method_METHOD_QRIS, ExpiresAt: timestamppb.New(now.Add(time.Hour))}
 		if qr != "" {
 			a.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_QrString{QrString: qr}}
 		}
 		return a
 	}
+	va := attempt(pending, "")
+	va.Method = commonv1.Method_METHOD_VA
+	va.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_VirtualAccount{VirtualAccount: &commonv1.VirtualAccount{Bank: "BCA", Number: "3816"}}}
+	lostVA := attempt(unknown, "")
+	lostVA.Method = commonv1.Method_METHOD_VA
 	over := attempt(pending, "over")
 	over.ExpiresAt = timestamppb.New(now)
 	for name, c := range map[string]struct {
@@ -62,7 +68,7 @@ func TestCheckoutState(t *testing.T) {
 		left     time.Duration
 		attempts []*paymentv1.Attempt
 		state    string
-		qr       string
+		qr       string // "va" is the virtual account
 	}{
 		"code":                        {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a")}, stateReady, "a"},
 		"first request runs":          {open, time.Hour, []*paymentv1.Attempt{attempt(sending, "")}, statePreparing, ""},
@@ -71,6 +77,12 @@ func TestCheckoutState(t *testing.T) {
 		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(notCreated, "")}, statePreparing, ""},
 		"replacement lost, old found": {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(unknown, "")}, stateReady, "a"},
 		"both found":                  {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(pending, "b")}, stateReady, "b"},
+		"virtual account":             {open, time.Hour, []*paymentv1.Attempt{va}, stateReady, "va"},
+		"lost virtual account":        {open, time.Hour, []*paymentv1.Attempt{lostVA}, statePreparing, ""},
+		"QR code after an account":    {open, time.Hour, []*paymentv1.Attempt{va, attempt(pending, "b")}, stateReady, "b"},
+		"account after a QR code":     {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), va}, stateReady, "va"},
+		"nothing to pay with":         {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, stateUnavailable, ""},
+		"wrong amount on an account":  {open, time.Hour, []*paymentv1.Attempt{va, attempt(paidA, "b")}, stateUnavailable, ""},
 		"failed":                      {open, time.Hour, []*paymentv1.Attempt{attempt(failed, "a")}, stateUnavailable, ""},
 		"code is over":                {open, time.Hour, []*paymentv1.Attempt{over}, stateUnavailable, ""},
 		"wrong amount":                {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(paidA, "b"), attempt(pending, "c")}, stateUnavailable, ""},
@@ -80,8 +92,18 @@ func TestCheckoutState(t *testing.T) {
 		"paid after the end":          {paid, 0, []*paymentv1.Attempt{attempt(paidA, "a")}, statePaid, ""},
 	} {
 		got := checkout(&paymentv1.Payment{Status: c.status, ExpiresAt: timestamppb.New(now.Add(c.left)), Attempts: c.attempts}, now)
-		if got.State != c.state || got.QRString != c.qr {
-			t.Errorf("%s: got %s with %q, want %s with %q", name, got.State, got.QRString, c.state, c.qr)
+		want := checkoutJSON{State: c.state, ExpiresAt: got.ExpiresAt, QRString: c.qr}
+		if c.state == stateReady || c.state == statePreparing {
+			want.Method = "qris"
+		}
+		if c.qr == "va" {
+			want.QRString, want.VirtualAccount = "", &virtualAccountJSON{"BCA", "3816"}
+		}
+		if c.qr == "va" || c.attempts[0] == lostVA {
+			want.Method = "va"
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, want)
 		}
 	}
 }

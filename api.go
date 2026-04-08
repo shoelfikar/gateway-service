@@ -33,8 +33,10 @@ var methods = map[string]struct {
 	id       commonv1.Method
 	min, max int64
 }{
-	"qris": {commonv1.Method_METHOD_QRIS, 1, 10_000_000},    // https://docs.xendit.co/docs/qris
-	"va":   {commonv1.Method_METHOD_VA, 10_000, 50_000_000}, // https://docs.xendit.co/docs/bca-virtual-account
+	"qris":      {commonv1.Method_METHOD_QRIS, 1, 10_000_000},    // https://docs.xendit.co/docs/qris
+	"va":        {commonv1.Method_METHOD_VA, 10_000, 50_000_000}, // https://docs.xendit.co/docs/bca-virtual-account
+	"dana":      {commonv1.Method_METHOD_DANA, 100, 20_000_000},  // the sandbox refuses other amounts for both wallets
+	"shopeepay": {commonv1.Method_METHOD_SHOPEEPAY, 1, 20_000_000},
 }
 
 type api struct {
@@ -127,7 +129,7 @@ func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID s
 		bad("order_reference must have 1 to 100 characters")
 		return
 	case !known:
-		bad("method must be qris or va")
+		bad("method must be qris, va, dana or shopeepay")
 		return
 	case in.AmountIDR < method.min || in.AmountIDR > method.max:
 		bad(fmt.Sprintf("amount_idr must be %d to %d for %s", method.min, method.max, in.Method))

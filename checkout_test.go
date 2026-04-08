@@ -7,6 +7,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
@@ -61,6 +62,12 @@ func TestCheckoutState(t *testing.T) {
 	va.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_VirtualAccount{VirtualAccount: &commonv1.VirtualAccount{Bank: "BCA", Number: "3816"}}}
 	lostVA := attempt(unknown, "")
 	lostVA.Method = commonv1.Method_METHOD_VA
+	wallet := attempt(pending, "")
+	wallet.Method = commonv1.Method_METHOD_SHOPEEPAY
+	wallet.ExpiresAt = timestamppb.New(now.Add(30 * time.Minute))
+	wallet.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_RedirectUrl{RedirectUrl: "https://wallet"}}
+	usedWallet := proto.CloneOf(wallet)
+	usedWallet.ExpiresAt = timestamppb.New(now)
 	over := attempt(pending, "over")
 	over.ExpiresAt = timestamppb.New(now)
 	for name, c := range map[string]struct {
@@ -68,7 +75,7 @@ func TestCheckoutState(t *testing.T) {
 		left     time.Duration
 		attempts []*paymentv1.Attempt
 		state    string
-		qr       string // "va" is the virtual account
+		qr       string // "va" is the virtual account, "wallet" the link
 	}{
 		"code":                        {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a")}, stateReady, "a"},
 		"first request runs":          {open, time.Hour, []*paymentv1.Attempt{attempt(sending, "")}, statePreparing, ""},
@@ -81,6 +88,9 @@ func TestCheckoutState(t *testing.T) {
 		"lost virtual account":        {open, time.Hour, []*paymentv1.Attempt{lostVA}, statePreparing, ""},
 		"QR code after an account":    {open, time.Hour, []*paymentv1.Attempt{va, attempt(pending, "b")}, stateReady, "b"},
 		"account after a QR code":     {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), va}, stateReady, "va"},
+		"wallet":                      {open, 24 * time.Hour, []*paymentv1.Attempt{wallet}, stateReady, "wallet"},
+		"wallet after a QR code":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), wallet}, stateReady, "wallet"},
+		"wallet link is over":         {open, 24 * time.Hour, []*paymentv1.Attempt{usedWallet}, stateUnavailable, ""},
 		"nothing to pay with":         {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, stateUnavailable, ""},
 		"wrong amount on an account":  {open, time.Hour, []*paymentv1.Attempt{va, attempt(paidA, "b")}, stateUnavailable, ""},
 		"failed":                      {open, time.Hour, []*paymentv1.Attempt{attempt(failed, "a")}, stateUnavailable, ""},
@@ -92,12 +102,19 @@ func TestCheckoutState(t *testing.T) {
 		"paid after the end":          {paid, 0, []*paymentv1.Attempt{attempt(paidA, "a")}, statePaid, ""},
 	} {
 		got := checkout(&paymentv1.Payment{Status: c.status, ExpiresAt: timestamppb.New(now.Add(c.left)), Attempts: c.attempts}, now)
-		want := checkoutJSON{State: c.state, ExpiresAt: got.ExpiresAt, QRString: c.qr}
+		want := checkoutJSON{State: c.state, ExpiresAt: now.Add(c.left).UTC(), QRString: c.qr}
 		if c.state == stateReady || c.state == statePreparing {
 			want.Method = "qris"
 		}
 		if c.qr == "va" {
 			want.QRString, want.VirtualAccount = "", &virtualAccountJSON{"BCA", "3816"}
+		}
+		if c.state == stateReady && c.qr != "wallet" {
+			want.ExpiresAt = now.Add(time.Hour).UTC()
+		}
+		if c.qr == "wallet" {
+			// The link ends before the payment does.
+			want.Method, want.QRString, want.RedirectURL, want.ExpiresAt = "shopeepay", "", "https://wallet", now.Add(30*time.Minute).UTC()
 		}
 		if c.qr == "va" || c.attempts[0] == lostVA {
 			want.Method = "va"

@@ -19,10 +19,11 @@ type checkoutJSON struct {
 	AmountIDR      int64     `json:"amount_idr"`
 	ExpiresAt      time.Time `json:"expires_at"`
 	// Method is set for ready and preparing. Ready also has the matching one of
-	// the two fields below it.
+	// the three fields below it.
 	Method         string              `json:"method,omitempty"`
 	QRString       string              `json:"qr_string,omitempty"`
 	VirtualAccount *virtualAccountJSON `json:"virtual_account,omitempty"`
+	RedirectURL    string              `json:"redirect_url,omitempty"`
 }
 
 type virtualAccountJSON struct {
@@ -33,7 +34,7 @@ type virtualAccountJSON struct {
 const (
 	statePaid        = "paid"
 	stateReady       = "ready"       // the customer can pay
-	statePreparing   = "preparing"   // a code or number is on its way
+	statePreparing   = "preparing"   // a code, number or link is on its way
 	stateUnavailable = "unavailable" // nothing to pay with will come
 	stateExpired     = "expired"     // money can still arrive and settle it
 )
@@ -84,11 +85,14 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 			}
 			ready := base
 			ready.State, ready.Method = stateReady, enumName(t.GetMethod(), "METHOD_")
+			ready.ExpiresAt = t.GetExpiresAt().AsTime() // a wallet link ends before the payment
 			switch i := t.GetInstruction().GetKind().(type) {
 			case *commonv1.Instruction_QrString:
 				ready.QRString = i.QrString
 			case *commonv1.Instruction_VirtualAccount:
 				ready.VirtualAccount = &virtualAccountJSON{i.VirtualAccount.GetBank(), i.VirtualAccount.GetNumber()}
+			case *commonv1.Instruction_RedirectUrl:
+				ready.RedirectURL = i.RedirectUrl
 			default:
 				continue
 			}

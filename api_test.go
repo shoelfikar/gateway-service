@@ -123,6 +123,11 @@ func TestCreatePayment(t *testing.T) {
 	if w.Code != 201 || p.created.GetMethod() != commonv1.Method_METHOD_VA || p.created.GetAmountIdr() != 10_000 {
 		t.Errorf("virtual account: got %d, sent %v", w.Code, p.created)
 	}
+	for name, method := range map[string]commonv1.Method{"dana": commonv1.Method_METHOD_DANA, "shopeepay": commonv1.Method_METHOD_SHOPEEPAY} {
+		if w := call(p, "POST", "/v1/payments", strings.Replace(body, "qris", name, 1), nil); w.Code != 201 || p.created.GetMethod() != method {
+			t.Errorf("%s: got %d, sent %v", name, w.Code, p.created)
+		}
+	}
 	p.replayed = true
 	if w := call(p, "POST", "/v1/payments", body, nil); w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "true" {
 		t.Errorf("replayed: got %d %v %s", w.Code, w.Header(), w.Body)
@@ -132,7 +137,8 @@ func TestCreatePayment(t *testing.T) {
 func TestBadRequests(t *testing.T) {
 	order := func(v string) string { return strings.Replace(body, "order-1", v, 1) }
 	amount := func(v string) string { return strings.Replace(body, "10000", v, 1) }
-	va := func(v string) string { return strings.Replace(amount(v), "qris", "va", 1) }
+	with := func(method, v string) string { return strings.Replace(amount(v), "qris", method, 1) }
+	va := func(v string) string { return with("va", v) }
 	for name, tt := range map[string]struct {
 		body    string
 		headers map[string]string
@@ -165,6 +171,13 @@ func TestBadRequests(t *testing.T) {
 		"smallest VA":             {va("10000"), nil, 201},
 		"largest VA":              {va("50000000"), nil, 201},
 		"too much for a VA":       {va("50000001"), nil, 400},
+		"too little for DANA":     {with("dana", "99"), nil, 400},
+		"smallest DANA":           {with("dana", "100"), nil, 201},
+		"largest DANA":            {with("dana", "20000000"), nil, 201},
+		"too much for DANA":       {with("dana", "20000001"), nil, 400},
+		"smallest ShopeePay":      {with("shopeepay", "1"), nil, 201},
+		"largest ShopeePay":       {with("shopeepay", "20000000"), nil, 201},
+		"too much for ShopeePay":  {with("shopeepay", "20000001"), nil, 400},
 		"another method":          {strings.Replace(body, "qris", "ovo", 1), nil, 400},
 		"no method":               {strings.Replace(body, "qris", "", 1), nil, 400},
 	} {

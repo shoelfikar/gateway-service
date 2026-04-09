@@ -1,11 +1,13 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
@@ -49,12 +51,23 @@ func TestCheckoutState(t *testing.T) {
 	)
 	now := time.Now()
 	attempt := func(s paymentv1.AttemptStatus, qr string) *paymentv1.Attempt {
-		a := &paymentv1.Attempt{Status: s, ExpiresAt: timestamppb.New(now.Add(time.Hour))}
+		a := &paymentv1.Attempt{Status: s, Method: commonv1.Method_METHOD_QRIS, ExpiresAt: timestamppb.New(now.Add(time.Hour))}
 		if qr != "" {
 			a.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_QrString{QrString: qr}}
 		}
 		return a
 	}
+	va := attempt(pending, "")
+	va.Method = commonv1.Method_METHOD_VA
+	va.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_VirtualAccount{VirtualAccount: &commonv1.VirtualAccount{Bank: "BCA", Number: "3816"}}}
+	lostVA := attempt(unknown, "")
+	lostVA.Method = commonv1.Method_METHOD_VA
+	wallet := attempt(pending, "")
+	wallet.Method = commonv1.Method_METHOD_SHOPEEPAY
+	wallet.ExpiresAt = timestamppb.New(now.Add(30 * time.Minute))
+	wallet.Instruction = &commonv1.Instruction{Kind: &commonv1.Instruction_RedirectUrl{RedirectUrl: "https://wallet"}}
+	usedWallet := proto.CloneOf(wallet)
+	usedWallet.ExpiresAt = timestamppb.New(now)
 	over := attempt(pending, "over")
 	over.ExpiresAt = timestamppb.New(now)
 	for name, c := range map[string]struct {
@@ -62,7 +75,7 @@ func TestCheckoutState(t *testing.T) {
 		left     time.Duration
 		attempts []*paymentv1.Attempt
 		state    string
-		qr       string
+		qr       string // "va" is the virtual account, "wallet" the link
 	}{
 		"code":                        {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a")}, stateReady, "a"},
 		"first request runs":          {open, time.Hour, []*paymentv1.Attempt{attempt(sending, "")}, statePreparing, ""},
@@ -71,6 +84,15 @@ func TestCheckoutState(t *testing.T) {
 		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(notCreated, "")}, statePreparing, ""},
 		"replacement lost, old found": {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(unknown, "")}, stateReady, "a"},
 		"both found":                  {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(pending, "b")}, stateReady, "b"},
+		"virtual account":             {open, time.Hour, []*paymentv1.Attempt{va}, stateReady, "va"},
+		"lost virtual account":        {open, time.Hour, []*paymentv1.Attempt{lostVA}, statePreparing, ""},
+		"QR code after an account":    {open, time.Hour, []*paymentv1.Attempt{va, attempt(pending, "b")}, stateReady, "b"},
+		"account after a QR code":     {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), va}, stateReady, "va"},
+		"wallet":                      {open, 24 * time.Hour, []*paymentv1.Attempt{wallet}, stateReady, "wallet"},
+		"wallet after a QR code":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), wallet}, stateReady, "wallet"},
+		"wallet link is over":         {open, 24 * time.Hour, []*paymentv1.Attempt{usedWallet}, stateUnavailable, ""},
+		"nothing to pay with":         {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, stateUnavailable, ""},
+		"wrong amount on an account":  {open, time.Hour, []*paymentv1.Attempt{va, attempt(paidA, "b")}, stateUnavailable, ""},
 		"failed":                      {open, time.Hour, []*paymentv1.Attempt{attempt(failed, "a")}, stateUnavailable, ""},
 		"code is over":                {open, time.Hour, []*paymentv1.Attempt{over}, stateUnavailable, ""},
 		"wrong amount":                {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(paidA, "b"), attempt(pending, "c")}, stateUnavailable, ""},
@@ -80,8 +102,61 @@ func TestCheckoutState(t *testing.T) {
 		"paid after the end":          {paid, 0, []*paymentv1.Attempt{attempt(paidA, "a")}, statePaid, ""},
 	} {
 		got := checkout(&paymentv1.Payment{Status: c.status, ExpiresAt: timestamppb.New(now.Add(c.left)), Attempts: c.attempts}, now)
-		if got.State != c.state || got.QRString != c.qr {
-			t.Errorf("%s: got %s with %q, want %s with %q", name, got.State, got.QRString, c.state, c.qr)
+		want := checkoutJSON{State: c.state, ExpiresAt: now.Add(c.left).UTC(), QRString: c.qr}
+		if c.state == stateReady || c.state == statePreparing {
+			want.Method = "qris"
+		}
+		if c.qr == "va" {
+			want.QRString, want.VirtualAccount = "", &virtualAccountJSON{"BCA", "3816"}
+		}
+		if c.state == stateReady && c.qr != "wallet" {
+			want.ExpiresAt = now.Add(time.Hour).UTC()
+		}
+		if c.qr == "wallet" {
+			// The link ends before the payment does.
+			want.Method, want.QRString, want.RedirectURL, want.ExpiresAt = "shopeepay", "", "https://wallet", now.Add(30*time.Minute).UTC()
+		}
+		if c.qr == "va" || c.attempts[0] == lostVA {
+			want.Method = "va"
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, want)
+		}
+	}
+}
+
+// OVO asks the customer on the phone, so there is nothing to show but the state.
+func TestOVOCheckout(t *testing.T) {
+	const (
+		sending = paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING
+		unknown = paymentv1.AttemptStatus_ATTEMPT_STATUS_UNKNOWN
+		pending = paymentv1.AttemptStatus_ATTEMPT_STATUS_PENDING
+		failed  = paymentv1.AttemptStatus_ATTEMPT_STATUS_FAILED
+	)
+	now := time.Now()
+	for name, tt := range map[string]struct {
+		status            paymentv1.AttemptStatus
+		left, lock        time.Duration
+		state, method     string
+		endsWithTheMethod bool
+	}{
+		"asked":                  {pending, 15 * time.Minute, 17 * time.Minute, stateReady, "ovo", true},
+		"asking":                 {sending, 24 * time.Hour, 17 * time.Minute, statePreparing, "ovo", false},
+		"lost answer":            {unknown, 24 * time.Hour, time.Second, statePreparing, "ovo", false},
+		"lost, the lock is over": {unknown, 24 * time.Hour, 0, stateUnavailable, "", false},
+		"nobody approved it":     {pending, 0, 2 * time.Minute, stateUnavailable, "", false},
+		"refused":                {failed, 15 * time.Minute, 0, stateUnavailable, "", false},
+	} {
+		got := checkout(&paymentv1.Payment{
+			Status: paymentv1.PaymentStatus_PAYMENT_STATUS_OPEN, ExpiresAt: timestamppb.New(now.Add(24 * time.Hour)), LockedUntil: timestamppb.New(now.Add(tt.lock)),
+			Attempts: []*paymentv1.Attempt{{Status: tt.status, Method: commonv1.Method_METHOD_OVO, ExpiresAt: timestamppb.New(now.Add(tt.left))}},
+		}, now)
+		want := checkoutJSON{State: tt.state, Method: tt.method, ExpiresAt: now.Add(24 * time.Hour).UTC()}
+		if tt.endsWithTheMethod {
+			want.ExpiresAt = now.Add(tt.left).UTC()
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, want)
 		}
 	}
 }

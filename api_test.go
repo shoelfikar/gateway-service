@@ -81,6 +81,11 @@ func (p *payments) AdminGetPayment(_ context.Context, r *paymentv1.AdminGetPayme
 
 const body = `{"order_reference":"order-1","amount_idr":10000,"method":"qris"}`
 
+// ovo is a request to pay with OVO.
+func ovo(phone string) string {
+	return strings.Replace(body, `"qris"`, `"ovo","customer_phone":"`+phone+`"`, 1)
+}
+
 // call sends a request with a good API key. Header values replace the default,
 // and "none" removes it.
 func call(p *payments, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
@@ -119,6 +124,20 @@ func TestCreatePayment(t *testing.T) {
 	if !proto.Equal(p.created, want) {
 		t.Errorf("got %v", p.created)
 	}
+	w = call(p, "POST", "/v1/payments", strings.Replace(body, "qris", "va", 1), nil)
+	if w.Code != 201 || p.created.GetMethod() != commonv1.Method_METHOD_VA || p.created.GetAmountIdr() != 10_000 {
+		t.Errorf("virtual account: got %d, sent %v", w.Code, p.created)
+	}
+	for name, method := range map[string]commonv1.Method{"dana": commonv1.Method_METHOD_DANA, "shopeepay": commonv1.Method_METHOD_SHOPEEPAY} {
+		if w := call(p, "POST", "/v1/payments", strings.Replace(body, "qris", name, 1), nil); w.Code != 201 || p.created.GetMethod() != method {
+			t.Errorf("%s: got %d, sent %v", name, w.Code, p.created)
+		}
+	}
+	for _, phone := range []string{"081234567890", "6281234567890", "+6281234567890"} {
+		if w := call(p, "POST", "/v1/payments", ovo(phone), nil); w.Code != 201 || p.created.GetMethod() != commonv1.Method_METHOD_OVO || p.created.GetCustomerPhone() != "+6281234567890" {
+			t.Errorf("OVO with %s: got %d, sent %v", phone, w.Code, p.created)
+		}
+	}
 	p.replayed = true
 	if w := call(p, "POST", "/v1/payments", body, nil); w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "true" {
 		t.Errorf("replayed: got %d %v %s", w.Code, w.Header(), w.Body)
@@ -128,6 +147,8 @@ func TestCreatePayment(t *testing.T) {
 func TestBadRequests(t *testing.T) {
 	order := func(v string) string { return strings.Replace(body, "order-1", v, 1) }
 	amount := func(v string) string { return strings.Replace(body, "10000", v, 1) }
+	with := func(method, v string) string { return strings.Replace(amount(v), "qris", method, 1) }
+	va := func(v string) string { return with("va", v) }
 	for name, tt := range map[string]struct {
 		body    string
 		headers map[string]string
@@ -156,13 +177,42 @@ func TestBadRequests(t *testing.T) {
 		"smallest":                {amount("1"), nil, 201},
 		"largest":                 {amount("10000000"), nil, 201},
 		"too much":                {amount("10000001"), nil, 400},
-		"another method":          {strings.Replace(body, "qris", "va", 1), nil, 400},
+		"too little for a VA":     {va("9999"), nil, 400},
+		"smallest VA":             {va("10000"), nil, 201},
+		"largest VA":              {va("50000000"), nil, 201},
+		"too much for a VA":       {va("50000001"), nil, 400},
+		"too little for DANA":     {with("dana", "99"), nil, 400},
+		"smallest DANA":           {with("dana", "100"), nil, 201},
+		"largest DANA":            {with("dana", "20000000"), nil, 201},
+		"too much for DANA":       {with("dana", "20000001"), nil, 400},
+		"smallest ShopeePay":      {with("shopeepay", "1"), nil, 201},
+		"largest ShopeePay":       {with("shopeepay", "20000000"), nil, 201},
+		"too much for ShopeePay":  {with("shopeepay", "20000001"), nil, 400},
+		"OVO without a phone":     {strings.Replace(body, "qris", "ovo", 1), nil, 400},
+		"shortest OVO phone":      {ovo("0812345678"), nil, 201},
+		"longest OVO phone":       {ovo("0812345678901"), nil, 201},
+		"too short for a phone":   {ovo("081234567"), nil, 400},
+		"too long for a phone":    {ovo("08123456789012"), nil, 400},
+		"landline":                {ovo("02112345678"), nil, 400},
+		"phone in Singapore":      {ovo("+6591234567"), nil, 400},
+		"phone with other text":   {ovo("081234567890 x"), nil, 400},
+		"phone after other text":  {ovo("x 081234567890"), nil, 400},
+		"phone for another":       {strings.Replace(ovo("081234567890"), "ovo", "dana", 1), nil, 400},
+		"too little for OVO":      {strings.Replace(ovo("081234567890"), "10000", "99", 1), nil, 400},
+		"smallest OVO":            {strings.Replace(ovo("081234567890"), "10000", "100", 1), nil, 201},
+		"largest OVO":             {strings.Replace(ovo("081234567890"), "10000", "20000000", 1), nil, 201},
+		"too much for OVO":        {strings.Replace(ovo("081234567890"), "10000", "20000001", 1), nil, 400},
+		"another method":          {strings.Replace(body, "qris", "gopay", 1), nil, 400},
+		"no method":               {strings.Replace(body, "qris", "", 1), nil, 400},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &payments{}
 			w := call(p, "POST", "/v1/payments", tt.body, tt.headers)
 			if w.Code != tt.code || (p.created != nil) != (tt.code == 201) || !json.Valid(w.Body.Bytes()) {
 				t.Errorf("got %d %s, sent %v", w.Code, w.Body, p.created)
+			}
+			if strings.Contains(w.Body.String(), "+6591234567") {
+				t.Errorf("the answer has the phone: %s", w.Body)
 			}
 			if w.Code == 401 && w.Header().Get("WWW-Authenticate") != "Bearer" {
 				t.Errorf("headers %v", w.Header())

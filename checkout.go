@@ -8,6 +8,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 
+	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
 	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
 )
 
@@ -17,14 +18,25 @@ type checkoutJSON struct {
 	OrderReference string    `json:"order_reference"`
 	AmountIDR      int64     `json:"amount_idr"`
 	ExpiresAt      time.Time `json:"expires_at"`
-	QRString       string    `json:"qr_string,omitempty"`
+	// Method is set for ready and preparing. Ready also has the matching one of
+	// the three fields below it. OVO has none, because it asks the customer on
+	// the phone.
+	Method         string              `json:"method,omitempty"`
+	QRString       string              `json:"qr_string,omitempty"`
+	VirtualAccount *virtualAccountJSON `json:"virtual_account,omitempty"`
+	RedirectURL    string              `json:"redirect_url,omitempty"`
+}
+
+type virtualAccountJSON struct {
+	Bank   string `json:"bank"`
+	Number string `json:"number"`
 }
 
 const (
 	statePaid        = "paid"
-	stateReady       = "ready"       // qr_string can be paid
-	statePreparing   = "preparing"   // a code is on its way
-	stateUnavailable = "unavailable" // no code will come
+	stateReady       = "ready"       // the customer can pay
+	statePreparing   = "preparing"   // a code, number, link or request is on its way
+	stateUnavailable = "unavailable" // nothing to pay with will come
 	stateExpired     = "expired"     // money can still arrive and settle it
 )
 
@@ -51,7 +63,8 @@ func (a *api) getCheckout(w http.ResponseWriter, r *http.Request) {
 }
 
 func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
-	out := checkoutJSON{State: stateUnavailable, OrderReference: p.GetOrderReference(), AmountIDR: p.GetAmountIdr(), ExpiresAt: p.GetExpiresAt().AsTime()}
+	base := checkoutJSON{State: stateUnavailable, OrderReference: p.GetOrderReference(), AmountIDR: p.GetAmountIdr(), ExpiresAt: p.GetExpiresAt().AsTime()}
+	out := base
 	switch {
 	case p.GetStatus() == paymentv1.PaymentStatus_PAYMENT_STATUS_PAID:
 		out.State = statePaid
@@ -66,15 +79,34 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 		switch t.GetStatus() {
 		case paymentv1.AttemptStatus_ATTEMPT_STATUS_PAID:
 			// The amount was wrong. Do not ask for more money.
-			out.State, out.QRString = stateUnavailable, ""
-			return out
+			return base
 		case paymentv1.AttemptStatus_ATTEMPT_STATUS_PENDING:
-			if qr := t.GetInstruction().GetQrString(); qr != "" && now.Before(t.GetExpiresAt().AsTime()) {
-				out.State, out.QRString = stateReady, qr
+			if !now.Before(t.GetExpiresAt().AsTime()) {
+				continue
 			}
+			ready := base
+			ready.State, ready.Method = stateReady, enumName(t.GetMethod(), "METHOD_")
+			ready.ExpiresAt = t.GetExpiresAt().AsTime() // a wallet link ends before the payment
+			switch i := t.GetInstruction().GetKind().(type) {
+			case *commonv1.Instruction_QrString:
+				ready.QRString = i.QrString
+			case *commonv1.Instruction_VirtualAccount:
+				ready.VirtualAccount = &virtualAccountJSON{i.VirtualAccount.GetBank(), i.VirtualAccount.GetNumber()}
+			case *commonv1.Instruction_RedirectUrl:
+				ready.RedirectURL = i.RedirectUrl
+			default:
+				if t.GetMethod() != commonv1.Method_METHOD_OVO {
+					continue
+				}
+			}
+			out = ready
 		case paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING, paymentv1.AttemptStatus_ATTEMPT_STATUS_UNKNOWN:
+			// Without a lock, OVO has stopped asking the customer.
+			if t.GetMethod() == commonv1.Method_METHOD_OVO && !now.Before(p.GetLockedUntil().AsTime()) {
+				continue
+			}
 			if out.State != stateReady {
-				out.State = statePreparing
+				out.State, out.Method = statePreparing, enumName(t.GetMethod(), "METHOD_")
 			}
 		}
 	}

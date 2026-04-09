@@ -4,7 +4,7 @@ REST publik untuk merchant, halaman bayar, dan dashboard. Service ini juga menan
 
 Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang sebagai submodule di [payment-platform](https://github.com/shoelfikar/payment-platform), yang memuat cara menjalankan seluruh sistem.
 
-> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
+> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS, virtual account BCA, OVO, DANA, dan ShopeePay, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
 
 ## API
 
@@ -27,8 +27,11 @@ curl -i http://127.0.0.1:18080/v1/payments \
 | Field | Aturan |
 |---|---|
 | `order_reference` | 1 sampai 100 karakter. Satu pesanan hanya punya satu pembayaran |
-| `amount_idr` | Bilangan bulat rupiah, 1 sampai 10.000.000 |
-| `method` | `qris` |
+| `amount_idr` | Bilangan bulat rupiah. 1 sampai 10.000.000 untuk `qris`, 10.000 sampai 50.000.000 untuk `va`, 100 sampai 20.000.000 untuk `ovo` dan `dana`, dan 1 sampai 20.000.000 untuk `shopeepay` |
+| `method` | `qris`, `va` untuk virtual account BCA, `ovo`, `dana`, atau `shopeepay` |
+| `customer_phone` | Wajib untuk `ovo`, dan ditolak untuk metode lain. Nomor ponsel Indonesia yang terdaftar di OVO, misalnya `081234567890`. Nomor ini diteruskan ke provider dan tidak disimpan |
+
+Untuk OVO, pastikan nomornya benar sebelum mengirim. Permintaan bayar langsung masuk ke ponsel itu, dan percobaan lain ditolak sampai OVO menyatakan gagal atau kedaluwarsa, paling lama 17 menit.
 
 Jawaban 201 memuat ID pembayaran, `checkout_url`, dan daftar percobaan. Arahkan pelanggan ke `checkout_url`.
 
@@ -64,11 +67,13 @@ Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan ke
 
 | `state` | Arti |
 |---|---|
-| `ready` | `qr_string` bisa dibayar |
-| `preparing` | Kode masih dibuat, atau hasilnya sedang dicari |
-| `unavailable` | Tidak ada kode yang bisa dibayar |
+| `ready` | Pelanggan bisa membayar dengan `qr_string`, dengan `virtual_account` yang berisi `bank` dan `number`, lewat `redirect_url`, atau di aplikasi OVO |
+| `preparing` | Kode, nomor, atau tautan masih dibuat, atau hasilnya sedang dicari |
+| `unavailable` | Tidak ada kode, nomor, atau tautan yang bisa dibayar |
 | `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
 | `paid` | Lunas |
+
+`method` berisi `qris`, `va`, `ovo`, `dana`, atau `shopeepay` pada `ready` dan `preparing`. `redirect_url` adalah tautan ke DANA atau ShopeePay. OVO tidak punya data untuk ditampilkan, karena permintaannya masuk ke ponsel pelanggan. Pada `ready`, `expires_at` adalah akhir masa kode, nomor, tautan, atau permintaan itu. Permintaan OVO habis 15 menit setelah dibuat, dan tautan DANA dan ShopeePay 30 menit, sebelum pembayarannya kedaluwarsa.
 
 ### API admin
 

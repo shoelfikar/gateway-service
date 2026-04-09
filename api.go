@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -35,9 +36,14 @@ var methods = map[string]struct {
 }{
 	"qris":      {commonv1.Method_METHOD_QRIS, 1, 10_000_000},    // https://docs.xendit.co/docs/qris
 	"va":        {commonv1.Method_METHOD_VA, 10_000, 50_000_000}, // https://docs.xendit.co/docs/bca-virtual-account
+	"ovo":       {commonv1.Method_METHOD_OVO, 100, 20_000_000},   // https://docs.xendit.co/docs/ovo
 	"dana":      {commonv1.Method_METHOD_DANA, 100, 20_000_000},  // the sandbox refuses other amounts for both wallets
 	"shopeepay": {commonv1.Method_METHOD_SHOPEEPAY, 1, 20_000_000},
 }
+
+// mobile is an Indonesian mobile number. Xendit accepts any number, also one
+// that is too short, and then the customer waits for a request that never comes.
+var mobile = regexp.MustCompile(`^(?:\+62|62|0)(8[1-9][0-9]{7,10})$`)
 
 type api struct {
 	merchantOf  func(ctx context.Context, key string) (string, error)
@@ -112,11 +118,12 @@ func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID s
 		OrderReference string `json:"order_reference"`
 		AmountIDR      int64  `json:"amount_idr"`
 		Method         string `json:"method"`
+		CustomerPhone  string `json:"customer_phone"`
 	}
 	d := json.NewDecoder(strings.NewReader(string(body)))
 	d.DisallowUnknownFields() // a misspelled field must not be ignored
 	if err := d.Decode(&in); err != nil {
-		bad("the body must be a JSON object with order_reference, amount_idr as a whole number, and method")
+		bad("the body must be a JSON object with order_reference, amount_idr as a whole number, method, and customer_phone for ovo")
 		return
 	}
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {
@@ -129,17 +136,29 @@ func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID s
 		bad("order_reference must have 1 to 100 characters")
 		return
 	case !known:
-		bad("method must be qris, va, dana or shopeepay")
+		bad("method must be qris, va, ovo, dana or shopeepay")
 		return
 	case in.AmountIDR < method.min || in.AmountIDR > method.max:
 		bad(fmt.Sprintf("amount_idr must be %d to %d for %s", method.min, method.max, in.Method))
 		return
+	case method.id != commonv1.Method_METHOD_OVO && in.CustomerPhone != "":
+		bad("customer_phone is only for ovo")
+		return
+	}
+	phone := ""
+	if method.id == commonv1.Method_METHOD_OVO {
+		m := mobile.FindStringSubmatch(in.CustomerPhone)
+		if m == nil {
+			bad("customer_phone must be an Indonesian mobile number such as 081234567890")
+			return
+		}
+		phone = "+62" + m[1]
 	}
 
 	hash := sha256.Sum256(fmt.Appendf(nil, "%s %s\n%s", r.Method, r.URL.Path, body))
 	res, err := a.payments.CreatePayment(r.Context(), &paymentv1.CreatePaymentRequest{
 		MerchantId: merchantID, IdempotencyKey: keys[0], RequestHash: hash[:],
-		OrderReference: in.OrderReference, AmountIdr: in.AmountIDR, Method: method.id,
+		OrderReference: in.OrderReference, AmountIdr: in.AmountIDR, Method: method.id, CustomerPhone: phone,
 	})
 	if err != nil {
 		writeCallError(w, r, err)

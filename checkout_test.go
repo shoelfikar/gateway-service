@@ -124,3 +124,39 @@ func TestCheckoutState(t *testing.T) {
 		}
 	}
 }
+
+// OVO asks the customer on the phone, so there is nothing to show but the state.
+func TestOVOCheckout(t *testing.T) {
+	const (
+		sending = paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING
+		unknown = paymentv1.AttemptStatus_ATTEMPT_STATUS_UNKNOWN
+		pending = paymentv1.AttemptStatus_ATTEMPT_STATUS_PENDING
+		failed  = paymentv1.AttemptStatus_ATTEMPT_STATUS_FAILED
+	)
+	now := time.Now()
+	for name, tt := range map[string]struct {
+		status            paymentv1.AttemptStatus
+		left, lock        time.Duration
+		state, method     string
+		endsWithTheMethod bool
+	}{
+		"asked":                  {pending, 15 * time.Minute, 17 * time.Minute, stateReady, "ovo", true},
+		"asking":                 {sending, 24 * time.Hour, 17 * time.Minute, statePreparing, "ovo", false},
+		"lost answer":            {unknown, 24 * time.Hour, time.Second, statePreparing, "ovo", false},
+		"lost, the lock is over": {unknown, 24 * time.Hour, 0, stateUnavailable, "", false},
+		"nobody approved it":     {pending, 0, 2 * time.Minute, stateUnavailable, "", false},
+		"refused":                {failed, 15 * time.Minute, 0, stateUnavailable, "", false},
+	} {
+		got := checkout(&paymentv1.Payment{
+			Status: paymentv1.PaymentStatus_PAYMENT_STATUS_OPEN, ExpiresAt: timestamppb.New(now.Add(24 * time.Hour)), LockedUntil: timestamppb.New(now.Add(tt.lock)),
+			Attempts: []*paymentv1.Attempt{{Status: tt.status, Method: commonv1.Method_METHOD_OVO, ExpiresAt: timestamppb.New(now.Add(tt.left))}},
+		}, now)
+		want := checkoutJSON{State: tt.state, Method: tt.method, ExpiresAt: now.Add(24 * time.Hour).UTC()}
+		if tt.endsWithTheMethod {
+			want.ExpiresAt = now.Add(tt.left).UTC()
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %+v, want %+v", name, got, want)
+		}
+	}
+}

@@ -19,7 +19,8 @@ type checkoutJSON struct {
 	AmountIDR      int64     `json:"amount_idr"`
 	ExpiresAt      time.Time `json:"expires_at"`
 	// Method is set for ready and preparing. Ready also has the matching one of
-	// the three fields below it.
+	// the three fields below it. OVO has none, because it asks the customer on
+	// the phone.
 	Method         string              `json:"method,omitempty"`
 	QRString       string              `json:"qr_string,omitempty"`
 	VirtualAccount *virtualAccountJSON `json:"virtual_account,omitempty"`
@@ -34,7 +35,7 @@ type virtualAccountJSON struct {
 const (
 	statePaid        = "paid"
 	stateReady       = "ready"       // the customer can pay
-	statePreparing   = "preparing"   // a code, number or link is on its way
+	statePreparing   = "preparing"   // a code, number, link or request is on its way
 	stateUnavailable = "unavailable" // nothing to pay with will come
 	stateExpired     = "expired"     // money can still arrive and settle it
 )
@@ -94,10 +95,16 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 			case *commonv1.Instruction_RedirectUrl:
 				ready.RedirectURL = i.RedirectUrl
 			default:
-				continue
+				if t.GetMethod() != commonv1.Method_METHOD_OVO {
+					continue
+				}
 			}
 			out = ready
 		case paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING, paymentv1.AttemptStatus_ATTEMPT_STATUS_UNKNOWN:
+			// Without a lock, OVO has stopped asking the customer.
+			if t.GetMethod() == commonv1.Method_METHOD_OVO && !now.Before(p.GetLockedUntil().AsTime()) {
+				continue
+			}
 			if out.State != stateReady {
 				out.State, out.Method = statePreparing, enumName(t.GetMethod(), "METHOD_")
 			}

@@ -4,7 +4,7 @@ REST publik untuk merchant, halaman bayar, dan dashboard. Service ini juga menan
 
 Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang sebagai submodule di [payment-platform](https://github.com/shoelfikar/payment-platform), yang memuat cara menjalankan seluruh sistem.
 
-> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS, virtual account BCA, OVO, DANA, dan ShopeePay, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
+> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran, refund, dan data halaman bayar untuk QRIS, virtual account BCA, OVO, DANA, dan ShopeePay, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
 
 ## API
 
@@ -37,9 +37,44 @@ Jawaban 201 memuat ID pembayaran, `checkout_url`, dan daftar percobaan. Arahkan 
 
 `GET /v1/payments/{id}` mengembalikan bentuk yang sama dengan status terbaru.
 
+### Mengembalikan uang
+
+```bash
+curl -i http://127.0.0.1:18080/v1/payments/$PAYMENT_ID/refunds \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"amount_idr":3000}'
+```
+
+| Field | Aturan |
+|---|---|
+| `amount_idr` | Bilangan bulat rupiah, paling banyak sisa yang belum dikembalikan. Kirim seluruh jumlahnya untuk refund penuh |
+| `attempt_id` | Hanya wajib jika beberapa percobaan pembayaran itu lunas |
+
+QRIS, DANA, dan ShopeePay mendukung refund. VA dan OVO tidak. Jawaban 201 memuat `id`, `attempt_id`, `amount_idr`, `status`, dan `created_at`. Status pembayaran tetap `paid`. Status refund yang terbaru ada di `refunds` pada `GET /v1/payments/{id}`.
+
+| Status refund | Arti |
+|---|---|
+| `sending`, `pending` | Sedang dikirim, atau sedang diproses provider |
+| `unknown` | Jawaban provider tidak jelas. Uangnya mungkin sudah kembali, jadi jangan mengembalikannya lewat cara lain |
+| `needs_review` | Hasilnya diputuskan admin |
+| `succeeded` | Uang sudah dikembalikan |
+| `failed` | Uang tidak dikembalikan. Refund baru boleh dibuat dengan key baru |
+
+| Keadaan | Jawaban |
+|---|---|
+| Refund lain untuk percobaan itu belum selesai | 409 `refund_in_progress` dengan `Retry-After` |
+| Pembayaran baru saja lunas dan provider belum siap | 409 `refund_not_ready` dengan `Retry-After` |
+| Jumlahnya melebihi sisa | 422 `refund_too_large` |
+| Tidak ada percobaan yang lunas, atau metodenya tidak mendukung refund | 422 `not_refundable` |
+| Beberapa percobaan lunas dan `attempt_id` kosong | 422 `attempt_id_required` |
+| Daftar refund di provider tidak bisa dibaca | 503 `providers_unavailable` |
+
+Tidak satu pun dari jawaban di tabel ini disimpan, jadi key yang sama boleh dipakai lagi.
+
 ### `Idempotency-Key`
 
-Header ini wajib, dengan 1 sampai 255 karakter ASCII. Jika jawaban tidak sampai, kirim ulang permintaan yang sama persis dengan key yang sama.
+Header ini wajib untuk membuat pembayaran dan refund, dengan 1 sampai 255 karakter ASCII. Jika jawaban tidak sampai, kirim ulang permintaan yang sama persis dengan key yang sama.
 
 | Keadaan | Jawaban |
 |---|---|
@@ -49,7 +84,7 @@ Header ini wajib, dengan 1 sampai 255 karakter ASCII. Jika jawaban tidak sampai,
 | Pesanan sudah punya pembayaran dari key lain | 409 `order_reference_used` dengan `payment_id` |
 | Tidak ada provider yang tersedia | 503 `providers_unavailable`. Kirim ulang dengan key yang sama |
 
-Key disimpan 30 hari. Setelah itu, `order_reference` yang sama tetap ditolak, sehingga tidak ada pembayaran kedua.
+Key disimpan 30 hari. Setelah itu, `order_reference` yang sama tetap ditolak, sehingga tidak ada pembayaran kedua. Refund tidak punya perlindungan itu, jadi jangan mengulang permintaan refund yang lebih tua dari 30 hari.
 
 ### Status
 

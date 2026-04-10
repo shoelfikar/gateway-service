@@ -34,6 +34,7 @@ type payments struct {
 	token    string
 	listed   *paymentv1.AdminListPaymentsRequest
 	adminGot string
+	refunded *paymentv1.CreateRefundRequest
 	replayed bool
 	err      error
 }
@@ -49,11 +50,16 @@ var stored = &paymentv1.Payment{
 }
 
 const storedJSON = `{"id":"pay1","order_reference":"order-1","amount_idr":10000,"status":"open","checkout_url":"https://pay.example.com/token1","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z",` +
-	`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z"}]}` + "\n"
+	`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z"}],"refunds":[]}` + "\n"
 
 func (p *payments) CreatePayment(_ context.Context, r *paymentv1.CreatePaymentRequest, _ ...grpc.CallOption) (*paymentv1.CreatePaymentResponse, error) {
 	p.created = r
 	return &paymentv1.CreatePaymentResponse{Payment: stored, Replayed: p.replayed}, p.err
+}
+
+func (p *payments) CreateRefund(_ context.Context, r *paymentv1.CreateRefundRequest, _ ...grpc.CallOption) (*paymentv1.CreateRefundResponse, error) {
+	p.refunded = r
+	return &paymentv1.CreateRefundResponse{Refund: storedRefund, Replayed: p.replayed}, p.err
 }
 
 func (p *payments) GetPayment(_ context.Context, r *paymentv1.GetPaymentRequest, _ ...grpc.CallOption) (*paymentv1.GetPaymentResponse, error) {

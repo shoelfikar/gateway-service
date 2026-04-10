@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -222,10 +223,60 @@ func (a *api) adminGetPayment(w http.ResponseWriter, r *http.Request, _ string) 
 	writeJSON(w, http.StatusOK, a.renderAdmin(res.GetPayment()))
 }
 
+// adminDecideRefund needs no Idempotency-Key. Only a refund that waits for a
+// decision takes one, so a repeated request changes nothing.
+func (a *api) adminDecideRefund(w http.ResponseWriter, r *http.Request, adminID string) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
+	var in struct {
+		Status string `json:"status"`
+		Note   string `json:"note"`
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be a JSON object with status and note")
+		return
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	to := map[string]paymentv1.RefundStatus{"succeeded": paymentv1.RefundStatus_REFUND_STATUS_SUCCEEDED, "failed": paymentv1.RefundStatus_REFUND_STATUS_FAILED}[in.Status]
+	switch {
+	case to == 0:
+		writeError(w, http.StatusBadRequest, "invalid_request", "status must be succeeded or failed")
+		return
+	case in.Note == "" || utf8.RuneCountInString(in.Note) > 1000 || strings.ContainsRune(in.Note, 0):
+		writeError(w, http.StatusBadRequest, "invalid_request", "note must have 1 to 1000 characters")
+		return
+	}
+	res, err := a.payments.AdminDecideRefund(r.Context(), &paymentv1.AdminDecideRefundRequest{
+		PaymentId: strings.ToValidUTF8(r.PathValue("id"), ""), RefundId: strings.ToValidUTF8(r.PathValue("refund"), ""), Status: to, Note: in.Note, AdminId: adminID,
+	})
+	if err != nil {
+		writeCallError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.renderAdmin(res.GetPayment()))
+}
+
 // adminPaymentJSON is a payment with what only an admin needs.
 type adminPaymentJSON struct {
 	paymentJSON
 	Attempts []adminAttemptJSON `json:"attempts"` // hides the field of paymentJSON
+	Refunds  []adminRefundJSON  `json:"refunds"`  // this too
+}
+
+type adminRefundJSON struct {
+	refundJSON
+	ReferenceID      string        `json:"reference_id"`
+	ProviderRefundID string        `json:"provider_refund_id,omitempty"`
+	ProviderCode     string        `json:"provider_code,omitempty"`
+	Decision         *decisionJSON `json:"decision,omitempty"`
+}
+
+type decisionJSON struct {
+	AdminID   string    `json:"admin_id"`
+	Status    string    `json:"status"`
+	Note      string    `json:"note"`
+	DecidedAt time.Time `json:"decided_at"`
 }
 
 type adminAttemptJSON struct {
@@ -236,13 +287,20 @@ type adminAttemptJSON struct {
 }
 
 func (a *api) renderAdmin(p *paymentv1.Payment) adminPaymentJSON {
-	out := adminPaymentJSON{paymentJSON: a.render(p)}
+	out := adminPaymentJSON{paymentJSON: a.render(p), Refunds: []adminRefundJSON{}}
 	for i, t := range p.GetAttempts() {
 		j := adminAttemptJSON{attemptJSON: out.paymentJSON.Attempts[i], ReferenceID: t.GetReferenceId(), ProviderTransactionID: t.GetProviderTransactionId()}
 		if t.GetUnknownAt() != nil {
 			j.UnknownAt = new(t.GetUnknownAt().AsTime())
 		}
 		out.Attempts = append(out.Attempts, j)
+	}
+	for _, f := range p.GetRefunds() {
+		j := adminRefundJSON{refundJSON: renderRefund(f), ReferenceID: f.GetReferenceId(), ProviderRefundID: f.GetProviderRefundId(), ProviderCode: f.GetProviderCode()}
+		if d := f.GetDecision(); d != nil {
+			j.Decision = &decisionJSON{d.GetAdminId(), enumName(d.GetStatus(), "REFUND_STATUS_"), d.GetNote(), d.GetDecidedAt().AsTime()}
+		}
+		out.Refunds = append(out.Refunds, j)
 	}
 	return out
 }

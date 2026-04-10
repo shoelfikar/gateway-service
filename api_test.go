@@ -35,6 +35,7 @@ type payments struct {
 	listed   *paymentv1.AdminListPaymentsRequest
 	adminGot string
 	refunded *paymentv1.CreateRefundRequest
+	decided  *paymentv1.AdminDecideRefundRequest
 	replayed bool
 	err      error
 }
@@ -83,6 +84,16 @@ func (p *payments) AdminListPayments(_ context.Context, r *paymentv1.AdminListPa
 func (p *payments) AdminGetPayment(_ context.Context, r *paymentv1.AdminGetPaymentRequest, _ ...grpc.CallOption) (*paymentv1.AdminGetPaymentResponse, error) {
 	p.adminGot = r.GetPaymentId()
 	return &paymentv1.AdminGetPaymentResponse{Payment: stored}, p.err
+}
+
+func (p *payments) AdminDecideRefund(_ context.Context, r *paymentv1.AdminDecideRefundRequest, _ ...grpc.CallOption) (*paymentv1.AdminDecideRefundResponse, error) {
+	p.decided = r
+	out := proto.CloneOf(stored)
+	f := proto.CloneOf(storedRefund)
+	f.Status, f.ReferenceId, f.ProviderRefundId, f.ProviderCode = r.GetStatus(), "refundref1", "rfd-1", "INELIGIBLE_TRANSACTION"
+	f.Decision = &paymentv1.RefundDecision{AdminId: r.GetAdminId(), Status: r.GetStatus(), Note: r.GetNote(), DecidedAt: f.CreatedAt}
+	out.Refunds = []*paymentv1.Refund{f}
+	return &paymentv1.AdminDecideRefundResponse{Payment: out}, p.err
 }
 
 const body = `{"order_reference":"order-1","amount_idr":10000,"method":"qris"}`

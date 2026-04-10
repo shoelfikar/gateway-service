@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,7 @@ func TestRefundErrors(t *testing.T) {
 		"at most 7000 can":      {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_TOO_LARGE, 422, ""},
 		"refund_in_progress":    {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS, 409, "5"},
 		"refund_not_ready":      {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_READY, 409, "5"},
+		"refund_not_in_review":  {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_IN_REVIEW, 409, ""},
 		"providers_unavailable": {codes.Unavailable, paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE, 503, ""},
 	} {
 		s, err := status.New(tt.code, "").WithDetails(&errdetails.ErrorInfo{Reason: tt.reason.String(), Metadata: map[string]string{"refundable_idr": "7000"}})
@@ -100,5 +102,50 @@ func TestPaymentShowsRefunds(t *testing.T) {
 	p.Refunds = []*paymentv1.Refund{storedRefund}
 	if got := (&api{}).render(p).Refunds; len(got) != 1 || got[0].ID != "refund1" || got[0].Status != "pending" || got[0].AmountIDR != 3000 {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestDecideRefund(t *testing.T) {
+	const path = "/v1/admin/payments/pay1/refunds/refund1/decision"
+	session := map[string]string{"Authorization": "Bearer session"}
+	p := &payments{}
+	w := call(p, "POST", path, `{"status":"failed","note":" not at the provider "}`, session)
+	want := &paymentv1.AdminDecideRefundRequest{PaymentId: "pay1", RefundId: "refund1", Status: paymentv1.RefundStatus_REFUND_STATUS_FAILED, Note: "not at the provider", AdminId: "admin1"}
+	if w.Code != 200 || !proto.Equal(p.decided, want) {
+		t.Errorf("got %d, sent %v", w.Code, p.decided)
+	}
+	const text = `"refunds":[{"id":"refund1","attempt_id":"att1","amount_idr":3000,"status":"failed","created_at":"2026-12-28T02:00:00Z","reference_id":"refundref1","provider_refund_id":"rfd-1","provider_code":"INELIGIBLE_TRANSACTION",` +
+		`"decision":{"admin_id":"admin1","status":"failed","note":"not at the provider","decided_at":"2026-12-28T02:00:00Z"}}]`
+	if !strings.Contains(w.Body.String(), text) {
+		t.Errorf("got %s", w.Body)
+	}
+	if w := call(p, "POST", path, `{"status":"succeeded","note":"`+strings.Repeat("é", 1000)+`"}`, session); w.Code != 200 || p.decided.GetStatus() != paymentv1.RefundStatus_REFUND_STATUS_SUCCEEDED {
+		t.Errorf("got %d, sent %v", w.Code, p.decided)
+	}
+	for _, bad := range []string{``, `{}`, `{"status":"failed"}`, `{"note":"x"}`, `{"status":"failed","note":" "}`, `{"status":"pending","note":"x"}`, `{"status":"FAILED","note":"x"}`,
+		`{"status":"failed","note":"x\u0000"}`, `{"status":"failed","note":"x","more":1}`, `{"status":"failed","note":"` + strings.Repeat("x", 1001) + `"}`} {
+		p := &payments{}
+		if w := call(p, "POST", path, bad, session); w.Code != 400 || p.decided != nil {
+			t.Errorf("%.60s: got %d", bad, w.Code)
+		}
+	}
+	// A merchant decides nothing.
+	for _, token := range []string{"none", "Bearer good", "Bearer "} {
+		p := &payments{}
+		if w := call(p, "POST", path, `{"status":"failed","note":"x"}`, map[string]string{"Authorization": token}); w.Code != 401 || p.decided != nil {
+			t.Errorf("with %q: got %d", token, w.Code)
+		}
+	}
+}
+
+// What only an admin may see stays out of the answers to a merchant.
+func TestMerchantSeesNoDecision(t *testing.T) {
+	f := proto.CloneOf(storedRefund)
+	f.ReferenceId, f.ProviderCode, f.Decision = "secretref", "secretcode", &paymentv1.RefundDecision{AdminId: "admin1", Note: "secretnote"}
+	p := proto.CloneOf(stored)
+	p.Refunds = []*paymentv1.Refund{f}
+	b, err := json.Marshal((&api{}).render(p))
+	if err != nil || strings.Contains(string(b), "secret") || strings.Contains(string(b), "admin1") {
+		t.Errorf("got %s, %v", b, err)
 	}
 }

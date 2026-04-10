@@ -75,8 +75,8 @@ func TestAdminPayments(t *testing.T) {
 	if w.Code != 200 || !proto.Equal(p.listed, want) {
 		t.Errorf("got %d, sent %v", w.Code, p.listed)
 	}
-	const payment = `{"id":"pay1","order_reference":"order-1","amount_idr":10000,"status":"open","checkout_url":"https://pay.example.com/token1","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z","refunds":[],` +
-		`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z","reference_id":"ref1"}]}`
+	const payment = `{"id":"pay1","order_reference":"order-1","amount_idr":10000,"status":"open","checkout_url":"https://pay.example.com/token1","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z",` +
+		`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z","reference_id":"ref1"}],"refunds":[]}`
 	if got := strings.TrimSpace(w.Body.String()); got != `{"payments":[`+payment+`],"more":true}` {
 		t.Errorf("list: got %s", got)
 	}

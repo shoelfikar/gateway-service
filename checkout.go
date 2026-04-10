@@ -25,6 +25,10 @@ type checkoutJSON struct {
 	QRString       string              `json:"qr_string,omitempty"`
 	VirtualAccount *virtualAccountJSON `json:"virtual_account,omitempty"`
 	RedirectURL    string              `json:"redirect_url,omitempty"`
+	// While OVO may still take the money, no other method can start. ServerTime
+	// comes with it, because the clock of the customer may be wrong.
+	LockedUntil time.Time `json:"locked_until,omitzero"`
+	ServerTime  time.Time `json:"server_time,omitzero"`
 }
 
 type virtualAccountJSON struct {
@@ -109,6 +113,9 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 				out.State, out.Method = statePreparing, enumName(t.GetMethod(), "METHOD_")
 			}
 		}
+	}
+	if lock := p.GetLockedUntil().AsTime(); now.Before(lock) {
+		out.LockedUntil, out.ServerTime = lock, now.UTC()
 	}
 	return out
 }

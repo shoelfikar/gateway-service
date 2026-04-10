@@ -75,6 +75,8 @@ Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan ke
 
 `method` berisi `qris`, `va`, `ovo`, `dana`, atau `shopeepay` pada `ready` dan `preparing`. `redirect_url` adalah tautan ke DANA atau ShopeePay. OVO tidak punya data untuk ditampilkan, karena permintaannya masuk ke ponsel pelanggan. Pada `ready`, `expires_at` adalah akhir masa kode, nomor, tautan, atau permintaan itu. Permintaan OVO habis 15 menit setelah dibuat, dan tautan DANA dan ShopeePay 30 menit, sebelum pembayarannya kedaluwarsa.
 
+Selama OVO mengunci pembayaran, jawabannya juga memuat `locked_until` dan `server_time`. Hitung sisa waktunya dari selisih keduanya, karena jam di perangkat pelanggan bisa salah.
+
 ### API admin
 
 Endpoint ini dipakai oleh `payment-dashboard`. Admin dibuat lewat perintah, dan password acaknya hanya tampil satu kali. `reset-password` mengganti password dan mengakhiri semua sesi admin itu.

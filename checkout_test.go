@@ -125,7 +125,23 @@ func TestCheckoutState(t *testing.T) {
 	}
 }
 
-// OVO asks the customer on the phone, so there is nothing to show but the state.
+// A lock means nothing once the payment has ended or money has arrived.
+func TestCheckoutHidesLock(t *testing.T) {
+	now := time.Now()
+	for name, p := range map[string]*paymentv1.Payment{
+		"paid":         {Status: paymentv1.PaymentStatus_PAYMENT_STATUS_PAID},
+		"expired":      {Status: paymentv1.PaymentStatus_PAYMENT_STATUS_EXPIRED},
+		"wrong amount": {Status: paymentv1.PaymentStatus_PAYMENT_STATUS_OPEN, Attempts: []*paymentv1.Attempt{{Status: paymentv1.AttemptStatus_ATTEMPT_STATUS_PAID}}},
+	} {
+		p.ExpiresAt, p.LockedUntil = timestamppb.New(now.Add(time.Hour)), timestamppb.New(now.Add(time.Minute))
+		if got := checkout(p, now); !got.LockedUntil.IsZero() || !got.ServerTime.IsZero() {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+}
+
+// OVO asks the customer on the phone, so there is nothing to show but the state
+// and the lock.
 func TestOVOCheckout(t *testing.T) {
 	const (
 		sending = paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING
@@ -154,6 +170,9 @@ func TestOVOCheckout(t *testing.T) {
 		want := checkoutJSON{State: tt.state, Method: tt.method, ExpiresAt: now.Add(24 * time.Hour).UTC()}
 		if tt.endsWithTheMethod {
 			want.ExpiresAt = now.Add(tt.left).UTC()
+		}
+		if tt.lock > 0 {
+			want.LockedUntil, want.ServerTime = now.Add(tt.lock).UTC(), now.UTC()
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, want %+v", name, got, want)

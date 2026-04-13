@@ -70,6 +70,8 @@ func (a *api) routes(mux *http.ServeMux) {
 	mux.Handle("GET /v1/admin/payments", a.authenticated(a.admins.owner, a.adminListPayments))
 	mux.Handle("GET /v1/admin/payments/{id}", a.authenticated(a.admins.owner, a.adminGetPayment))
 	mux.Handle("POST /v1/admin/payments/{id}/refunds/{refund}/decision", a.authenticated(a.admins.owner, a.adminDecideRefund))
+	mux.Handle("GET /v1/admin/reviews", a.authenticated(a.admins.owner, a.adminListReviews))
+	mux.Handle("POST /v1/admin/reviews/{id}/done", a.authenticated(a.admins.owner, a.adminCloseReview))
 }
 
 func bearer(r *http.Request) string {
@@ -282,6 +284,9 @@ func writeCallError(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		case paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_IN_REVIEW.String():
 			writeError(w, http.StatusConflict, "refund_not_in_review", "this refund does not wait for a decision, load the payment again")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REVIEW_DONE.String():
+			writeError(w, http.StatusConflict, "review_done", "this review is done already, load the list again")
 			return
 		}
 	}

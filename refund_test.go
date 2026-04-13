@@ -84,6 +84,7 @@ func TestRefundErrors(t *testing.T) {
 		"refund_in_progress":    {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS, 409, "5"},
 		"refund_not_ready":      {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_READY, 409, "5"},
 		"refund_not_in_review":  {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_IN_REVIEW, 409, ""},
+		"review_done":           {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REVIEW_DONE, 409, ""},
 		"providers_unavailable": {codes.Unavailable, paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE, 503, ""},
 	} {
 		s, err := status.New(tt.code, "").WithDetails(&errdetails.ErrorInfo{Reason: tt.reason.String(), Metadata: map[string]string{"refundable_idr": "7000"}})

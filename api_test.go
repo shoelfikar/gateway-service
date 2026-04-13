@@ -36,6 +36,8 @@ type payments struct {
 	adminGot string
 	refunded *paymentv1.CreateRefundRequest
 	decided  *paymentv1.AdminDecideRefundRequest
+	reviews  *paymentv1.AdminListReviewsRequest
+	closed   *paymentv1.AdminCloseReviewRequest
 	replayed bool
 	err      error
 }
@@ -94,6 +96,27 @@ func (p *payments) AdminDecideRefund(_ context.Context, r *paymentv1.AdminDecide
 	f.Decision = &paymentv1.RefundDecision{AdminId: r.GetAdminId(), Status: r.GetStatus(), Note: r.GetNote(), DecidedAt: f.CreatedAt}
 	out.Refunds = []*paymentv1.Refund{f}
 	return &paymentv1.AdminDecideRefundResponse{Payment: out}, p.err
+}
+
+var storedReview = &paymentv1.Review{
+	Id: "review1", PaymentId: "pay1", OrderReference: "order-1", AttemptId: "att1", Method: commonv1.Method_METHOD_VA, Provider: commonv1.Provider_PROVIDER_XENDIT, ProviderTransactionId: "pr-2",
+	AmountIdr: 10_000, Reason: paymentv1.ReviewReason_REVIEW_REASON_EXTRA_PAYMENT, Status: paymentv1.ReviewStatus_REVIEW_STATUS_OPEN,
+	PaidAt: timestamppb.New(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)), CreatedAt: timestamppb.New(time.Date(2026, 12, 28, 2, 0, 0, 0, time.UTC)),
+}
+
+func (p *payments) AdminListReviews(_ context.Context, r *paymentv1.AdminListReviewsRequest, _ ...grpc.CallOption) (*paymentv1.AdminListReviewsResponse, error) {
+	p.reviews = r
+	if r.GetStatus() == paymentv1.ReviewStatus_REVIEW_STATUS_DONE {
+		return &paymentv1.AdminListReviewsResponse{}, p.err
+	}
+	return &paymentv1.AdminListReviewsResponse{Reviews: []*paymentv1.Review{storedReview}, More: true}, p.err
+}
+
+func (p *payments) AdminCloseReview(_ context.Context, r *paymentv1.AdminCloseReviewRequest, _ ...grpc.CallOption) (*paymentv1.AdminCloseReviewResponse, error) {
+	p.closed = r
+	out := proto.CloneOf(storedReview)
+	out.Status, out.DoneAt, out.AdminId, out.Note = paymentv1.ReviewStatus_REVIEW_STATUS_DONE, out.CreatedAt, r.GetAdminId(), r.GetNote()
+	return &paymentv1.AdminCloseReviewResponse{Review: out}, p.err
 }
 
 const body = `{"order_reference":"order-1","amount_idr":10000,"method":"qris"}`

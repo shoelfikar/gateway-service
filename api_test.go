@@ -29,17 +29,18 @@ import (
 
 // payments is payment-service. It keeps the last request.
 type payments struct {
-	created  *paymentv1.CreatePaymentRequest
-	got      *paymentv1.GetPaymentRequest
-	token    string
-	listed   *paymentv1.AdminListPaymentsRequest
-	adminGot string
-	refunded *paymentv1.CreateRefundRequest
-	decided  *paymentv1.AdminDecideRefundRequest
-	reviews  *paymentv1.AdminListReviewsRequest
-	closed   *paymentv1.AdminCloseReviewRequest
-	replayed bool
-	err      error
+	created       *paymentv1.CreatePaymentRequest
+	got           *paymentv1.GetPaymentRequest
+	token         string
+	listed        *paymentv1.AdminListPaymentsRequest
+	adminGot      string
+	refunded      *paymentv1.CreateRefundRequest
+	adminRefunded *paymentv1.AdminCreateRefundRequest
+	decided       *paymentv1.AdminDecideRefundRequest
+	reviews       *paymentv1.AdminListReviewsRequest
+	closed        *paymentv1.AdminCloseReviewRequest
+	replayed      bool
+	err           error
 }
 
 var stored = &paymentv1.Payment{
@@ -88,6 +89,11 @@ func (p *payments) AdminGetPayment(_ context.Context, r *paymentv1.AdminGetPayme
 	return &paymentv1.AdminGetPaymentResponse{Payment: stored}, p.err
 }
 
+func (p *payments) AdminCreateRefund(_ context.Context, r *paymentv1.AdminCreateRefundRequest, _ ...grpc.CallOption) (*paymentv1.AdminCreateRefundResponse, error) {
+	p.adminRefunded = r
+	return &paymentv1.AdminCreateRefundResponse{Refund: storedRefund, Replayed: p.replayed}, p.err
+}
+
 func (p *payments) AdminDecideRefund(_ context.Context, r *paymentv1.AdminDecideRefundRequest, _ ...grpc.CallOption) (*paymentv1.AdminDecideRefundResponse, error) {
 	p.decided = r
 	out := proto.CloneOf(stored)
@@ -102,6 +108,7 @@ var storedReview = &paymentv1.Review{
 	Id: "review1", PaymentId: "pay1", OrderReference: "order-1", AttemptId: "att1", Method: commonv1.Method_METHOD_VA, Provider: commonv1.Provider_PROVIDER_XENDIT, ProviderTransactionId: "pr-2",
 	AmountIdr: 10_000, Reason: paymentv1.ReviewReason_REVIEW_REASON_EXTRA_PAYMENT, Status: paymentv1.ReviewStatus_REVIEW_STATUS_OPEN,
 	PaidAt: timestamppb.New(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)), CreatedAt: timestamppb.New(time.Date(2026, 12, 28, 2, 0, 0, 0, time.UTC)),
+	RefundableIdr: 7000, RefundInProgress: true,
 }
 
 func (p *payments) AdminListReviews(_ context.Context, r *paymentv1.AdminListReviewsRequest, _ ...grpc.CallOption) (*paymentv1.AdminListReviewsResponse, error) {

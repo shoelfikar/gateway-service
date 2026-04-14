@@ -331,6 +331,9 @@ type reviewJSON struct {
 	DoneAt                *time.Time `json:"done_at,omitempty"`
 	AdminID               string     `json:"admin_id,omitempty"`
 	Note                  string     `json:"note,omitempty"`
+	// What can be done with the money: a refund of this amount, or nothing now.
+	RefundableIDR    int64 `json:"refundable_idr"`
+	RefundInProgress bool  `json:"refund_in_progress"`
 }
 
 func renderReview(v *paymentv1.Review) reviewJSON {
@@ -340,6 +343,7 @@ func renderReview(v *paymentv1.Review) reviewJSON {
 		ProviderTransactionID: v.GetProviderTransactionId(), AmountIDR: v.GetAmountIdr(),
 		Reason: enumName(v.GetReason(), "REVIEW_REASON_"), Status: enumName(v.GetStatus(), "REVIEW_STATUS_"),
 		PaidAt: v.GetPaidAt().AsTime(), CreatedAt: v.GetCreatedAt().AsTime(), AdminID: v.GetAdminId(), Note: v.GetNote(),
+		RefundableIDR: v.GetRefundableIdr(), RefundInProgress: v.GetRefundInProgress(),
 	}
 	if v.GetDoneAt() != nil {
 		out.DoneAt = new(v.GetDoneAt().AsTime())
@@ -374,12 +378,13 @@ type adminAttemptJSON struct {
 	ReferenceID           string     `json:"reference_id"`
 	ProviderTransactionID string     `json:"provider_transaction_id,omitempty"`
 	UnknownAt             *time.Time `json:"unknown_at,omitempty"`
+	RefundableIDR         int64      `json:"refundable_idr"`
 }
 
 func (a *api) renderAdmin(p *paymentv1.Payment) adminPaymentJSON {
 	out := adminPaymentJSON{paymentJSON: a.render(p), Refunds: []adminRefundJSON{}}
 	for i, t := range p.GetAttempts() {
-		j := adminAttemptJSON{attemptJSON: out.paymentJSON.Attempts[i], ReferenceID: t.GetReferenceId(), ProviderTransactionID: t.GetProviderTransactionId()}
+		j := adminAttemptJSON{attemptJSON: out.paymentJSON.Attempts[i], ReferenceID: t.GetReferenceId(), ProviderTransactionID: t.GetProviderTransactionId(), RefundableIDR: t.GetRefundableIdr()}
 		if t.GetUnknownAt() != nil {
 			j.UnknownAt = new(t.GetUnknownAt().AsTime())
 		}

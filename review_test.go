@@ -14,7 +14,7 @@ import (
 const (
 	reviewPath = "/v1/admin/reviews/review1/done"
 	reviewText = `{"id":"review1","payment_id":"pay1","order_reference":"order-1","attempt_id":"att1","method":"va","provider":"xendit","provider_transaction_id":"pr-2","amount_idr":10000,` +
-		`"reason":"extra_payment","status":"open","paid_at":"2026-12-28T01:00:00Z","created_at":"2026-12-28T02:00:00Z"}`
+		`"reason":"extra_payment","status":"open","paid_at":"2026-12-28T01:00:00Z","created_at":"2026-12-28T02:00:00Z","refundable_idr":7000,"refund_in_progress":true}`
 )
 
 func TestListReviews(t *testing.T) {
@@ -45,7 +45,7 @@ func TestCloseReview(t *testing.T) {
 	session := map[string]string{"Authorization": "Bearer session"}
 	p := &payments{}
 	w := call(p, "POST", reviewPath, `{"note":" sent back by hand "}`, session)
-	want := strings.TrimSuffix(strings.Replace(reviewText, `"open"`, `"done"`, 1), "}") + `,"done_at":"2026-12-28T02:00:00Z","admin_id":"admin1","note":"sent back by hand"}`
+	want := strings.NewReplacer(`"open"`, `"done"`, `,"refundable_idr"`, `,"done_at":"2026-12-28T02:00:00Z","admin_id":"admin1","note":"sent back by hand","refundable_idr"`).Replace(reviewText)
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 		t.Errorf("got %d %s", w.Code, w.Body)
 	}

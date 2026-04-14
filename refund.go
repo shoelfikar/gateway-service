@@ -11,29 +11,60 @@ import (
 )
 
 func (a *api) createRefund(w http.ResponseWriter, r *http.Request, merchantID string) {
+	in, ok := readRefund(w, r)
+	if !ok {
+		return
+	}
+	in.MerchantId = merchantID
+	res, err := a.payments.CreateRefund(r.Context(), in)
+	if err != nil {
+		writeCallError(w, r, err)
+		return
+	}
+	writeRefund(w, r, in.GetPaymentId(), res)
+}
+
+// adminCreateRefund makes a refund of any payment. An admin may repeat it with
+// the same Idempotency-Key, as a merchant may.
+func (a *api) adminCreateRefund(w http.ResponseWriter, r *http.Request, adminID string) {
+	in, ok := readRefund(w, r)
+	if !ok {
+		return
+	}
+	res, err := a.payments.AdminCreateRefund(r.Context(), &paymentv1.AdminCreateRefundRequest{
+		AdminId: adminID, IdempotencyKey: in.GetIdempotencyKey(), RequestHash: in.GetRequestHash(),
+		PaymentId: in.GetPaymentId(), AttemptId: in.GetAttemptId(), AmountIdr: in.GetAmountIdr(),
+	})
+	if err != nil {
+		writeCallError(w, r, err)
+		return
+	}
+	writeRefund(w, r, in.GetPaymentId(), &paymentv1.CreateRefundResponse{Refund: res.GetRefund(), Replayed: res.GetReplayed()}, "admin_id", adminID)
+}
+
+// readRefund reads a refund without its merchant. If ok is false, the request was
+// answered.
+func readRefund(w http.ResponseWriter, r *http.Request) (_ *paymentv1.CreateRefundRequest, ok bool) {
 	var in struct {
 		AmountIDR int64  `json:"amount_idr"`
 		AttemptID string `json:"attempt_id"`
 	}
 	key, hash, ok := readIdempotent(w, r, &in, "amount_idr as a whole number, and attempt_id if several attempts are paid")
 	if !ok {
-		return
+		return nil, false
 	}
 	if in.AmountIDR <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid_request", "amount_idr must be at least 1")
-		return
+		return nil, false
 	}
-	paymentID := strings.ToValidUTF8(r.PathValue("id"), "")
-	res, err := a.payments.CreateRefund(r.Context(), &paymentv1.CreateRefundRequest{
-		MerchantId: merchantID, IdempotencyKey: key, RequestHash: hash,
-		PaymentId: paymentID, AttemptId: in.AttemptID, AmountIdr: in.AmountIDR,
-	})
-	if err != nil {
-		writeCallError(w, r, err)
-		return
-	}
+	return &paymentv1.CreateRefundRequest{
+		IdempotencyKey: key, RequestHash: hash, PaymentId: strings.ToValidUTF8(r.PathValue("id"), ""), AttemptId: in.AttemptID, AmountIdr: in.AmountIDR,
+	}, true
+}
+
+func writeRefund(w http.ResponseWriter, r *http.Request, paymentID string, res *paymentv1.CreateRefundResponse, who ...any) {
 	ctx := telemetry.With(telemetry.With(r.Context(), "payment_id", paymentID), "refund_id", res.GetRefund().GetId())
-	slog.InfoContext(ctx, "refund created", "status", res.GetRefund().GetStatus(), "replayed", res.GetReplayed())
+	slog.InfoContext(ctx, "refund created", append(who, "status", res.GetRefund().GetStatus(), "replayed", res.GetReplayed())...)
 	if res.GetReplayed() {
 		w.Header().Set("Idempotent-Replayed", "true")
 	}

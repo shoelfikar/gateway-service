@@ -22,9 +22,10 @@ var storedRefund = &paymentv1.Refund{
 }
 
 const (
-	refundPath = "/v1/payments/pay1/refunds"
-	refundBody = `{"amount_idr":3000}`
-	refundText = `{"id":"refund1","attempt_id":"att1","amount_idr":3000,"status":"pending","created_at":"2026-12-28T02:00:00Z"}`
+	refundPath      = "/v1/payments/pay1/refunds"
+	adminRefundPath = "/v1/admin/payments/pay1/refunds"
+	refundBody      = `{"amount_idr":3000}`
+	refundText      = `{"id":"refund1","attempt_id":"att1","amount_idr":3000,"status":"pending","created_at":"2026-12-28T02:00:00Z"}`
 )
 
 func TestCreateRefund(t *testing.T) {
@@ -84,6 +85,7 @@ func TestRefundErrors(t *testing.T) {
 		"refund_in_progress":    {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS, 409, "5"},
 		"refund_not_ready":      {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_READY, 409, "5"},
 		"refund_not_in_review":  {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_IN_REVIEW, 409, ""},
+		"handled_outside":       {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_HANDLED_OUTSIDE, 409, ""},
 		"review_done":           {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REVIEW_DONE, 409, ""},
 		"providers_unavailable": {codes.Unavailable, paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE, 503, ""},
 	} {
@@ -91,9 +93,45 @@ func TestRefundErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := call(&payments{err: s.Err()}, "POST", refundPath, refundBody, nil)
-		if w.Code != tt.http || !strings.Contains(w.Body.String(), want) || w.Header().Get("Retry-After") != tt.retry {
-			t.Errorf("%s: got %d %v %s", want, w.Code, w.Header(), w.Body)
+		for path, headers := range map[string]map[string]string{refundPath: nil, adminRefundPath: {"Authorization": "Bearer session"}} {
+			w := call(&payments{err: s.Err()}, "POST", path, refundBody, headers)
+			if w.Code != tt.http || !strings.Contains(w.Body.String(), want) || w.Header().Get("Retry-After") != tt.retry {
+				t.Errorf("%s: got %d %v %s", want, w.Code, w.Header(), w.Body)
+			}
+		}
+	}
+}
+
+func TestAdminCreateRefund(t *testing.T) {
+	session := map[string]string{"Authorization": "Bearer session"}
+	p := &payments{}
+	const body = `{"amount_idr":3000,"attempt_id":"att1"}`
+	w := call(p, "POST", adminRefundPath, body, session)
+	if w.Code != 201 || strings.TrimSpace(w.Body.String()) != refundText || w.Header().Get("Idempotent-Replayed") != "" {
+		t.Errorf("got %d %v %s", w.Code, w.Header(), w.Body)
+	}
+	hash := sha256.Sum256([]byte("POST " + adminRefundPath + "\n" + body))
+	want := &paymentv1.AdminCreateRefundRequest{AdminId: "admin1", IdempotencyKey: "key-1", RequestHash: hash[:], PaymentId: "pay1", AttemptId: "att1", AmountIdr: 3000}
+	if !proto.Equal(p.adminRefunded, want) || p.refunded != nil {
+		t.Errorf("got %v", p.adminRefunded)
+	}
+	p.replayed = true
+	if w := call(p, "POST", adminRefundPath, body, session); w.Code != 201 || w.Header().Get("Idempotent-Replayed") != "true" {
+		t.Errorf("got %d %v", w.Code, w.Header())
+	}
+	for _, tt := range []struct {
+		body    string
+		headers map[string]string
+		code    int
+	}{
+		{`{"amount_idr":0}`, session, 400},
+		{body, map[string]string{"Authorization": "Bearer session", "Idempotency-Key": "none"}, 400},
+		{body, nil, 401}, // of a merchant
+		{body, map[string]string{"Authorization": "none"}, 401},
+	} {
+		p := &payments{}
+		if w := call(p, "POST", adminRefundPath, tt.body, tt.headers); w.Code != tt.code || p.adminRefunded != nil {
+			t.Errorf("%s with %v: got %d %s", tt.body, tt.headers, w.Code, w.Body)
 		}
 	}
 }

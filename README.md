@@ -66,6 +66,7 @@ QRIS, DANA, dan ShopeePay mendukung refund. VA dan OVO tidak. Jawaban 201 memuat
 | Refund lain untuk percobaan itu belum selesai | 409 `refund_in_progress` dengan `Retry-After` |
 | Pembayaran baru saja lunas dan provider belum siap | 409 `refund_not_ready` dengan `Retry-After` |
 | Jumlahnya melebihi sisa | 422 `refund_too_large` |
+| Admin sudah menangani uangnya di luar sistem | 409 `handled_outside` |
 | Tidak ada percobaan yang lunas, atau metodenya tidak mendukung refund | 422 `not_refundable` |
 | Beberapa percobaan lunas dan `attempt_id` kosong | 422 `attempt_id_required` |
 | Daftar refund di provider tidak bisa dibaca | 503 `providers_unavailable` |
@@ -127,17 +128,18 @@ gateway-service admin reset-password <email>
 | `DELETE /v1/admin/session` | Logout |
 | `GET /v1/admin/payments` | 50 pembayaran terbaru. Filter: `status`, `method`, `provider`. Jika `more` bernilai `true`, kirim ID terakhir di `after` |
 | `GET /v1/admin/payments/{id}` | Satu pembayaran |
+| `POST /v1/admin/payments/{id}/refunds` | Membuat refund untuk pembayaran merchant mana pun. Header, isi, dan jawabannya sama dengan refund dari merchant. Key tiap admin terpisah |
 | `POST /v1/admin/payments/{id}/refunds/{refund_id}/decision` | Memutuskan refund berstatus `needs_review` dengan `status` berisi `succeeded` atau `failed`, dan `note`. Jawabannya pembayaran itu |
 | `GET /v1/admin/reviews` | 50 tinjauan terbaru. Filter: `status` berisi `open` atau `done`. Halaman berikutnya memakai `more` dan `after`, sama seperti daftar pembayaran |
 | `POST /v1/admin/reviews/{id}/done` | Menandai tinjauan selesai di luar sistem dengan `note`. Jawabannya tinjauan itu |
 
 Selain login, tiap permintaan memakai `Authorization: Bearer <token>`. Sesi berlaku 12 jam, dan database hanya menyimpan hash token-nya. Password disimpan sebagai hash argon2id, yang dihitung satu per satu supaya banyak login sekaligus tidak menghabiskan memori.
 
-Isi pembayarannya sama dengan `/v1/payments`. Tiap percobaan ditambah `reference_id`, `provider_transaction_id`, dan `unknown_at`, yaitu waktu saat hasilnya mulai tidak diketahui. Tiap refund ditambah `reference_id`, `provider_refund_id`, `provider_code`, dan `decision`.
+Isi pembayarannya sama dengan `/v1/payments`. Tiap percobaan ditambah `reference_id`, `provider_transaction_id`, dan `unknown_at`, yaitu waktu saat hasilnya mulai tidak diketahui. `refundable_idr` adalah uang yang masih bisa dikembalikan dari percobaan itu. Isinya 0 jika metodenya tidak mendukung refund atau admin sudah menangani uangnya di luar sistem. Tiap refund ditambah `reference_id`, `provider_refund_id`, `provider_code`, dan `decision`.
 
 Refund menjadi `needs_review` jika hasilnya tetap tidak diketahui dan tidak ada di daftar provider setelah 24 jam. Cari `reference_id`-nya di dashboard provider sebelum memutuskan. Keputusan tidak memindahkan uang, dan `failed` membuat jumlahnya bisa dikembalikan lagi. `note` wajib berisi 1 sampai 1.000 karakter, dan disimpan bersama ID admin dan waktunya. Refund yang tidak menunggu keputusan menjawab 409 `refund_not_in_review`.
 
-Tinjauan adalah uang yang masuk tetapi tidak melunasi pembayaran. `reason` berisi `extra_payment` jika pembayarannya sudah lunas, atau `wrong_amount` jika jumlahnya berbeda dari tagihan. Untuk mengembalikan uangnya, buat refund dengan `attempt_id` dari tinjauan itu. Tinjauan menjadi `done` setelah semua uangnya kembali. Untuk metode tanpa refund, kembalikan uangnya sendiri lalu tandai selesai. Aturan `note` sama dengan di atas, dan tinjauan yang sudah selesai menjawab 409 `review_done`.
+Tinjauan adalah uang yang masuk tetapi tidak melunasi pembayaran. `reason` berisi `extra_payment` jika pembayarannya sudah lunas, atau `wrong_amount` jika jumlahnya berbeda dari tagihan. Untuk mengembalikan uangnya, buat refund dengan `attempt_id` dari tinjauan itu. Tinjauan menjadi `done` setelah semua uangnya kembali. `refundable_idr` bernilai 0 jika uang itu tidak bisa di-refund dari sini, yaitu untuk metode tanpa refund dan untuk transaksi kedua dari percobaan yang sama. Kembalikan uang itu sendiri, lalu tandai selesai. Selama `refund_in_progress` bernilai `true`, tinjauan tidak bisa ditandai selesai dan jawabannya 409 `refund_in_progress`. Setelah ditandai selesai, uang itu tidak bisa di-refund lagi, supaya tidak kembali dua kali. Aturan `note` sama dengan di atas, dan tinjauan yang sudah selesai menjawab 409 `review_done`.
 
 ## Konfigurasi
 

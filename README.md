@@ -8,7 +8,7 @@ Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang seb
 
 ## API
 
-Kontrak API merchant dan notifikasinya ada di [openapi.yaml](openapi.yaml). Perubahan endpoint, field, atau kode error di kode juga mengubah berkas itu, dan tes gagal jika kode errornya berbeda. API admin belum ada di sana.
+Kontrak API merchant, notifikasi, dan API admin ada di [openapi.yaml](openapi.yaml). Perubahan endpoint, field, atau kode error di kode juga mengubah berkas itu, dan tes gagal jika rute atau kode errornya berbeda.
 
 Tiap permintaan ke `/v1/payments` memakai API key di header `Authorization: Bearer <key>`. Key dibuat dan dicabut lewat perintah di bawah. Key hanya ditampilkan satu kali, dan database hanya menyimpan hash-nya.
 
@@ -128,7 +128,7 @@ gateway-service admin reset-password <email>
 |---|---|
 | `POST /v1/admin/session` | Login dengan `email` dan `password`. Jawaban 201 memuat `token` dan `expires_at` |
 | `DELETE /v1/admin/session` | Logout |
-| `GET /v1/admin/payments` | 50 pembayaran terbaru. Filter: `status`, `method`, `provider`. Jika `more` bernilai `true`, kirim ID terakhir di `after` |
+| `GET /v1/admin/payments` | 50 pembayaran terbaru. Filter: `status`, `method`, `provider`. Jika `more` bernilai `true`, kirim ID terakhir di `after`. ID yang tidak sah dijawab 404 |
 | `GET /v1/admin/payments/{id}` | Satu pembayaran |
 | `POST /v1/admin/payments/{id}/refunds` | Membuat refund untuk pembayaran merchant mana pun. Header, isi, dan jawabannya sama dengan refund dari merchant. Key tiap admin terpisah |
 | `POST /v1/admin/payments/{id}/refunds/{refund_id}/decision` | Memutuskan refund berstatus `needs_review` dengan `status` berisi `succeeded` atau `failed`, dan `note`. Jawabannya pembayaran itu |

@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,18 +32,75 @@ func TestContractIsValid(t *testing.T) {
 	}
 }
 
-// notInContract are errors of endpoints that openapi.yaml does not have yet.
-var notInContract = []string{"Conflict refund_not_in_review", "Conflict review_done"}
+// sources returns the code of the service without the tests.
+func sources(t *testing.T) map[string]*ast.File {
+	t.Helper()
+	names, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]*ast.File{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if files[name], err = parser.ParseFile(token.NewFileSet(), name, nil, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return files
+}
+
+// internal are the routes that only our own pages and Docker use.
+var internal = []string{"GET /healthz", "GET /v1/checkout/{token}"}
+
+func TestRoutesAreInContract(t *testing.T) {
+	var inCode, written []string
+	for name, file := range sources(t) {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			f, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || f.Sel.Name != "Handle" && f.Sel.Name != "HandleFunc" {
+				return true
+			}
+			pattern, ok := call.Args[0].(*ast.BasicLit)
+			if !ok {
+				t.Errorf("%s has a route that this test cannot read, write it as a string", name)
+				return true
+			}
+			route, _ := strconv.Unquote(pattern.Value)
+			inCode = append(inCode, route)
+			return true
+		})
+	}
+	for path, item := range contract(t).Paths.Map() {
+		for method := range item.Operations() {
+			written = append(written, method+" "+path)
+		}
+	}
+	for _, route := range inCode {
+		if slices.Contains(written, route) == slices.Contains(internal, route) {
+			t.Errorf("%s must be either in openapi.yaml or in internal", route)
+		}
+	}
+	for _, route := range append(written, internal...) {
+		if !slices.Contains(inCode, route) {
+			t.Errorf("the code does not have %s", route)
+		}
+	}
+}
 
 // explanation is the line of an error code in the description of an answer.
 var explanation = regexp.MustCompile("(?m)^- `(\\w+)`: ")
 
 func TestErrorCodesAreInContract(t *testing.T) {
 	inCode := map[string]bool{}
-	for _, name := range []string{"api.go", "refund.go"} {
-		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
-		if err != nil {
-			t.Fatal(err)
+	for name, file := range sources(t) {
+		if name == "checkout.go" {
+			continue // its route is internal
 		}
 		// writeError(w, http.StatusConflict, "code", ...), or writeJSON with an
 		// errorBody that starts with the code.
@@ -52,7 +110,7 @@ func TestErrorCodesAreInContract(t *testing.T) {
 				return true
 			}
 			status, ok := call.Args[1].(*ast.SelectorExpr)
-			if !ok || !strings.HasPrefix(status.Sel.Name, "Status") {
+			if !ok || !strings.HasPrefix(status.Sel.Name, "Status") || status.Sel.Name == "StatusOK" || status.Sel.Name == "StatusCreated" {
 				return true
 			}
 			code := ""
@@ -68,13 +126,6 @@ func TestErrorCodesAreInContract(t *testing.T) {
 			return true
 		})
 	}
-	for _, e := range notInContract {
-		if !inCode[e] {
-			t.Errorf("%s is not in the code any more, remove it from notInContract", e)
-		}
-		delete(inCode, e)
-	}
-
 	written := map[string]bool{}
 	for path, item := range contract(t).Paths.Map() {
 		for method, op := range item.Operations() {

@@ -13,7 +13,7 @@ info:
 
     ## Mengulang permintaan
 
-    Jika jawaban tidak sampai atau kodenya 500 atau 503, kirim ulang permintaan yang sama persis dengan `Idempotency-Key` yang sama. Tidak ada pembayaran atau refund kedua yang dibuat.
+    Jika jawaban tidak sampai atau kodenya 500 atau 503, kirim ulang permintaan yang sama persis dengan `Idempotency-Key` yang sama. Tidak ada pembayaran atau refund kedua yang dibuat. Jangan mengganti key-nya. Pesanan itu bisa sudah tercatat, dan key baru ditolak dengan `order_reference_used`.
 
     Key disimpan 30 hari. Setelah itu, pesanan yang sama tetap ditolak. Refund tidak punya perlindungan itu, jadi jangan mengulang permintaan refund yang lebih tua dari 30 hari.
 
@@ -78,7 +78,10 @@ paths:
                 value: {order_reference: INV-1005, amount_idr: 25000, method: shopeepay}
       responses:
         "201":
-          description: Pembayaran sudah dibuat. Arahkan pelanggan ke `checkout_url`.
+          description: |
+            Pembayaran sudah dibuat. Arahkan pelanggan ke `checkout_url`.
+
+            Jika percobaannya berstatus `not_created`, provider menolaknya dan pelanggan tidak bisa membayar. Buat pembayaran lain dengan `order_reference` baru.
           headers:
             Idempotent-Replayed:
               $ref: "#/components/headers/IdempotentReplayed"
@@ -360,7 +363,7 @@ components:
 
   headers:
     IdempotentReplayed:
-      description: Ada dan berisi `true` jika ini jawaban yang disimpan dari permintaan pertama.
+      description: Ada dan berisi `true` jika ini jawaban yang disimpan dari permintaan pertama. Statusnya bisa sudah berubah, jadi baca yang terbaru dengan `GET /v1/payments/{id}`.
       schema: {type: string, const: "true"}
     RetryAfter:
       description: Detik sebelum mencoba lagi. Hanya ada jika mengulang ada gunanya.
@@ -431,7 +434,7 @@ components:
       description: |
         Ulangi permintaan yang sama dengan `Idempotency-Key` yang sama.
 
-        - `providers_unavailable`: provider pembayaran tidak bisa dihubungi, dan tidak ada yang dibuat.
+        - `providers_unavailable`: provider pembayaran tidak bisa dihubungi, dan tidak ada transaksi atau refund yang dibuat di sana.
         - `unavailable`: sistem kami sedang tidak bisa menjawab. Hasilnya bisa belum diketahui.
       content:
         application/json:

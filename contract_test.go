@@ -1,28 +1,112 @@
 package main
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
 )
+
+var loadContract = sync.OnceValues(func() (*openapi3.T, error) { return openapi3.NewLoader().LoadFromFile("openapi.yaml") })
 
 func contract(t *testing.T) *openapi3.T {
 	t.Helper()
-	doc, err := openapi3.NewLoader().LoadFromFile("openapi.yaml")
+	doc, err := loadContract()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return doc
+}
+
+// matchContract fails the test if openapi.yaml does not describe the answer of
+// a route, such as "GET /v1/payments/{id}".
+func matchContract(t *testing.T, route string, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if slices.Contains(internal, route) {
+		return
+	}
+	doc := contract(t)
+	method, path, _ := strings.Cut(route, " ")
+	item := doc.Paths.Value(path)
+	if item == nil || item.GetOperation(method) == nil {
+		t.Errorf("openapi.yaml does not have %q", route)
+		return
+	}
+	op, body := item.GetOperation(method), w.Body.Bytes()
+	in := &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: &http.Request{Method: method}, Route: &routers.Route{Spec: doc, Operation: op}},
+		Status:                 w.Code, Header: w.Header(), Options: &openapi3filter.Options{IncludeResponseStatus: true},
+	}
+	in.SetBodyBytes(body)
+	if err := openapi3filter.ValidateResponse(t.Context(), in); err != nil {
+		t.Errorf("%s: the answer %d %s is not in openapi.yaml: %v", route, w.Code, body, err)
+		return
+	}
+	content := op.Responses.Status(w.Code).Value.Content
+	if len(content) == 0 {
+		if len(body) > 0 {
+			t.Errorf("%s: openapi.yaml has no body for %d, got %s", route, w.Code, body)
+		}
+		return
+	}
+	var v any
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatal(err)
+	}
+	if more := unknownFields(v, []*openapi3.Schema{content.Get("application/json").Schema.Value}, ""); len(more) > 0 {
+		t.Errorf("%s: openapi.yaml does not have the fields%s of %d", route, strings.Join(more, ","), w.Code)
+	}
+}
+
+// unknownFields returns the fields of v that none of the schemas has. The
+// contract itself allows them, because later versions may add some.
+func unknownFields(v any, schemas []*openapi3.Schema, at string) (more []string) {
+	for i := 0; i < len(schemas); i++ { // it grows
+		for _, part := range schemas[i].AllOf {
+			schemas = append(schemas, part.Value)
+		}
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		for name, field := range v {
+			var of []*openapi3.Schema
+			for _, s := range schemas {
+				if p := s.Properties[name]; p != nil {
+					of = append(of, p.Value)
+				}
+			}
+			if of == nil {
+				more = append(more, " "+at+name)
+				continue
+			}
+			more = append(more, unknownFields(field, of, at+name+".")...)
+		}
+	case []any:
+		var of []*openapi3.Schema
+		for _, s := range schemas {
+			if s.Items != nil {
+				of = append(of, s.Items.Value)
+			}
+		}
+		for _, item := range v {
+			more = append(more, unknownFields(item, of, at)...)
+		}
+	}
+	return more
 }
 
 // Validate also checks that every example fits its schema.

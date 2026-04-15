@@ -8,7 +8,7 @@ Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang seb
 
 ## API
 
-Kontrak API merchant, notifikasi, dan API admin ada di [openapi.yaml](openapi.yaml). Perubahan endpoint, field, atau kode error di kode juga mengubah berkas itu, dan tes gagal jika rute atau kode errornya berbeda.
+Kontrak API merchant, notifikasi, dan API admin ada di [openapi.yaml](openapi.yaml). Perubahan endpoint, field, atau kode error di kode juga mengubah berkas itu, dan tes gagal jika rute, kode error, atau jawaban handler berbeda dari sana.
 
 Tiap permintaan ke `/v1/payments` memakai API key di header `Authorization: Bearer <key>`. Key dibuat dan dicabut lewat perintah di bawah. Key hanya ditampilkan satu kali, dan database hanya menyimpan hash-nya.
 

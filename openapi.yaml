@@ -25,10 +25,6 @@ info:
 
     Uang masih bisa datang setelah pembayaran `expired`. Statusnya lalu menjadi `paid`, dan notifikasinya tetap dikirim.
 
-    ## API admin
-
-    Endpoint di bawah `/v1/admin` dipakai dashboard. Ambil token dengan `POST /v1/admin/session`, lalu kirim sebagai bearer token. API key merchant tidak berlaku di sana, dan token admin tidak berlaku di API merchant.
-
     ## Perubahan
 
     Field baru dan nilai `provider` baru bisa ditambahkan. Abaikan yang tidak Anda kenal.
@@ -43,8 +39,13 @@ tags:
   - name: Notifikasi
     description: Permintaan yang kami kirim ke server Anda.
   - name: "Admin: sesi"
+    x-displayName: Sesi
+    description: |
+      Endpoint di bawah `/v1/admin` dipakai dashboard. Ambil token dengan `POST /v1/admin/session`, lalu kirim sebagai bearer token. API key merchant tidak berlaku di sini, dan token admin tidak berlaku di API merchant.
   - name: "Admin: pembayaran"
+    x-displayName: Pembayaran
   - name: "Admin: tinjauan"
+    x-displayName: Tinjauan
     description: Uang yang masuk tetapi tidak melunasi pembayaran.
 
 paths:

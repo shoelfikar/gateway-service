@@ -128,6 +128,7 @@ gateway-service admin reset-password <email>
 |---|---|
 | `POST /v1/admin/session` | Login dengan `email` dan `password`. Jawaban 201 memuat `token` dan `expires_at` |
 | `DELETE /v1/admin/session` | Logout |
+| `GET /v1/admin/openapi.yaml` | Kontrak API untuk halaman dokumentasi di dashboard |
 | `GET /v1/admin/payments` | 50 pembayaran terbaru. Filter: `status`, `method`, `provider`. Jika `more` bernilai `true`, kirim ID terakhir di `after`. ID yang tidak sah dijawab 404 |
 | `GET /v1/admin/payments/{id}` | Satu pembayaran |
 | `POST /v1/admin/payments/{id}/refunds` | Membuat refund untuk pembayaran merchant mana pun. Header, isi, dan jawabannya sama dengan refund dari merchant. Key tiap admin terpisah |

@@ -17,7 +17,7 @@ import (
 func TestGetCheckout(t *testing.T) {
 	noKey := map[string]string{"Authorization": ""}
 	p := &payments{}
-	w := call(p, "GET", "/v1/checkout/ABC234", "", noKey)
+	w := call(t, p, "GET", "/v1/checkout/ABC234", "", noKey)
 	// Whatever the time is, a customer must not see IDs or providers.
 	want := `{"state":"` + checkout(stored, time.Now()).State + `","order_reference":"order-1","amount_idr":10000,"expires_at":"2026-12-29T01:00:00Z"}` + "\n"
 	if w.Code != 200 || w.Body.String() != want || p.token != "ABC234" || w.Header().Get("Cache-Control") != "no-store" {
@@ -25,12 +25,12 @@ func TestGetCheckout(t *testing.T) {
 	}
 	for _, token := range []string{"abc", "%00", "A%2FB", "A1"} {
 		p := &payments{}
-		if w := call(p, "GET", "/v1/checkout/"+token, "", noKey); w.Code != 404 || p.token != "" {
+		if w := call(t, p, "GET", "/v1/checkout/"+token, "", noKey); w.Code != 404 || p.token != "" {
 			t.Errorf("%s: got %d, sent %q", token, w.Code, p.token)
 		}
 	}
 	for code, want := range map[codes.Code]int{codes.NotFound: 404, codes.Unavailable: 503} {
-		if w := call(&payments{err: status.Error(code, "")}, "GET", "/v1/checkout/ABC", "", noKey); w.Code != want {
+		if w := call(t, &payments{err: status.Error(code, "")}, "GET", "/v1/checkout/ABC", "", noKey); w.Code != want {
 			t.Errorf("%s: got %d", code, w.Code)
 		}
 	}

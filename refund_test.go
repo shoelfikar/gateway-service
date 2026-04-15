@@ -7,9 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -30,7 +28,7 @@ const (
 
 func TestCreateRefund(t *testing.T) {
 	p := &payments{}
-	w := call(p, "POST", refundPath, refundBody, nil)
+	w := call(t, p, "POST", refundPath, refundBody, nil)
 	if w.Code != 201 || strings.TrimSpace(w.Body.String()) != refundText || w.Header().Get("Idempotent-Replayed") != "" {
 		t.Errorf("got %d %v %s", w.Code, w.Header(), w.Body)
 	}
@@ -40,7 +38,7 @@ func TestCreateRefund(t *testing.T) {
 		t.Errorf("got %v", p.refunded)
 	}
 	p.replayed = true
-	w = call(p, "POST", refundPath, `{"amount_idr":3000,"attempt_id":"att1"}`, nil)
+	w = call(t, p, "POST", refundPath, `{"amount_idr":3000,"attempt_id":"att1"}`, nil)
 	if w.Code != 201 || w.Header().Get("Idempotent-Replayed") != "true" || p.refunded.GetAttemptId() != "att1" {
 		t.Errorf("got %d %v, sent %v", w.Code, w.Header(), p.refunded)
 	}
@@ -66,7 +64,7 @@ func TestBadRefunds(t *testing.T) {
 		{refundBody, map[string]string{"Authorization": "Bearer session"}, 401}, // of an admin
 	} {
 		p := &payments{}
-		if w := call(p, "POST", refundPath, tt.body, tt.headers); w.Code != tt.code || p.refunded != nil {
+		if w := call(t, p, "POST", refundPath, tt.body, tt.headers); w.Code != tt.code || p.refunded != nil {
 			t.Errorf("%s with %v: got %d %s", tt.body, tt.headers, w.Code, w.Body)
 		}
 	}
@@ -84,17 +82,11 @@ func TestRefundErrors(t *testing.T) {
 		"at most 7000 can":      {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_TOO_LARGE, 422, ""},
 		"refund_in_progress":    {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS, 409, "5"},
 		"refund_not_ready":      {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_READY, 409, "5"},
-		"refund_not_in_review":  {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_IN_REVIEW, 409, ""},
 		"handled_outside":       {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_HANDLED_OUTSIDE, 409, ""},
-		"review_done":           {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REVIEW_DONE, 409, ""},
 		"providers_unavailable": {codes.Unavailable, paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE, 503, ""},
 	} {
-		s, err := status.New(tt.code, "").WithDetails(&errdetails.ErrorInfo{Reason: tt.reason.String(), Metadata: map[string]string{"refundable_idr": "7000"}})
-		if err != nil {
-			t.Fatal(err)
-		}
 		for path, headers := range map[string]map[string]string{refundPath: nil, adminRefundPath: {"Authorization": "Bearer session"}} {
-			w := call(&payments{err: s.Err()}, "POST", path, refundBody, headers)
+			w := call(t, &payments{err: refused(t, tt.code, tt.reason)}, "POST", path, refundBody, headers)
 			if w.Code != tt.http || !strings.Contains(w.Body.String(), want) || w.Header().Get("Retry-After") != tt.retry {
 				t.Errorf("%s: got %d %v %s", want, w.Code, w.Header(), w.Body)
 			}
@@ -106,7 +98,7 @@ func TestAdminCreateRefund(t *testing.T) {
 	session := map[string]string{"Authorization": "Bearer session"}
 	p := &payments{}
 	const body = `{"amount_idr":3000,"attempt_id":"att1"}`
-	w := call(p, "POST", adminRefundPath, body, session)
+	w := call(t, p, "POST", adminRefundPath, body, session)
 	if w.Code != 201 || strings.TrimSpace(w.Body.String()) != refundText || w.Header().Get("Idempotent-Replayed") != "" {
 		t.Errorf("got %d %v %s", w.Code, w.Header(), w.Body)
 	}
@@ -116,7 +108,7 @@ func TestAdminCreateRefund(t *testing.T) {
 		t.Errorf("got %v", p.adminRefunded)
 	}
 	p.replayed = true
-	if w := call(p, "POST", adminRefundPath, body, session); w.Code != 201 || w.Header().Get("Idempotent-Replayed") != "true" {
+	if w := call(t, p, "POST", adminRefundPath, body, session); w.Code != 201 || w.Header().Get("Idempotent-Replayed") != "true" {
 		t.Errorf("got %d %v", w.Code, w.Header())
 	}
 	for _, tt := range []struct {
@@ -130,7 +122,7 @@ func TestAdminCreateRefund(t *testing.T) {
 		{body, map[string]string{"Authorization": "none"}, 401},
 	} {
 		p := &payments{}
-		if w := call(p, "POST", adminRefundPath, tt.body, tt.headers); w.Code != tt.code || p.adminRefunded != nil {
+		if w := call(t, p, "POST", adminRefundPath, tt.body, tt.headers); w.Code != tt.code || p.adminRefunded != nil {
 			t.Errorf("%s with %v: got %d %s", tt.body, tt.headers, w.Code, w.Body)
 		}
 	}
@@ -148,30 +140,34 @@ func TestDecideRefund(t *testing.T) {
 	const path = "/v1/admin/payments/pay1/refunds/refund1/decision"
 	session := map[string]string{"Authorization": "Bearer session"}
 	p := &payments{}
-	w := call(p, "POST", path, `{"status":"failed","note":" not at the provider "}`, session)
+	w := call(t, p, "POST", path, `{"status":"failed","note":" not at the provider "}`, session)
 	want := &paymentv1.AdminDecideRefundRequest{PaymentId: "pay1", RefundId: "refund1", Status: paymentv1.RefundStatus_REFUND_STATUS_FAILED, Note: "not at the provider", AdminId: "admin1"}
 	if w.Code != 200 || !proto.Equal(p.decided, want) {
 		t.Errorf("got %d, sent %v", w.Code, p.decided)
 	}
 	const text = `"refunds":[{"id":"refund1","attempt_id":"att1","amount_idr":3000,"status":"failed","created_at":"2026-12-28T02:00:00Z","reference_id":"refundref1","provider_refund_id":"rfd-1","provider_code":"INELIGIBLE_TRANSACTION",` +
 		`"decision":{"admin_id":"admin1","status":"failed","note":"not at the provider","decided_at":"2026-12-28T02:00:00Z"}}]`
-	if !strings.Contains(w.Body.String(), text) {
+	if !strings.Contains(w.Body.String(), text) || !strings.Contains(w.Body.String(), `"reference_id":"ref1","provider_transaction_id":"pr-1","unknown_at":"2026-12-28T02:00:00Z","refundable_idr":0}`) {
 		t.Errorf("got %s", w.Body)
 	}
-	if w := call(p, "POST", path, `{"status":"succeeded","note":"`+strings.Repeat("é", 1000)+`"}`, session); w.Code != 200 || p.decided.GetStatus() != paymentv1.RefundStatus_REFUND_STATUS_SUCCEEDED {
+	if w := call(t, p, "POST", path, `{"status":"succeeded","note":"`+strings.Repeat("é", 1000)+`"}`, session); w.Code != 200 || p.decided.GetStatus() != paymentv1.RefundStatus_REFUND_STATUS_SUCCEEDED {
 		t.Errorf("got %d, sent %v", w.Code, p.decided)
 	}
 	for _, bad := range []string{``, `{}`, `{"status":"failed"}`, `{"note":"x"}`, `{"status":"failed","note":" "}`, `{"status":"pending","note":"x"}`, `{"status":"FAILED","note":"x"}`,
 		`{"status":"failed","note":"x\u0000"}`, `{"status":"failed","note":"x","more":1}`, `{"status":"failed","note":"` + strings.Repeat("x", 1001) + `"}`} {
 		p := &payments{}
-		if w := call(p, "POST", path, bad, session); w.Code != 400 || p.decided != nil {
+		if w := call(t, p, "POST", path, bad, session); w.Code != 400 || p.decided != nil {
 			t.Errorf("%.60s: got %d", bad, w.Code)
 		}
+	}
+	p = &payments{err: refused(t, codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_IN_REVIEW)}
+	if w := call(t, p, "POST", path, `{"status":"failed","note":"x"}`, session); w.Code != 409 || !strings.Contains(w.Body.String(), `"refund_not_in_review"`) {
+		t.Errorf("got %d %s", w.Code, w.Body)
 	}
 	// A merchant decides nothing.
 	for _, token := range []string{"none", "Bearer good", "Bearer "} {
 		p := &payments{}
-		if w := call(p, "POST", path, `{"status":"failed","note":"x"}`, map[string]string{"Authorization": token}); w.Code != 401 || p.decided != nil {
+		if w := call(t, p, "POST", path, `{"status":"failed","note":"x"}`, map[string]string{"Authorization": token}); w.Code != 401 || p.decided != nil {
 			t.Errorf("with %q: got %d", token, w.Code)
 		}
 	}

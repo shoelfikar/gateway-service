@@ -67,6 +67,7 @@ func (a *api) routes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /v1/admin/session", a.startSession)
 	mux.HandleFunc("DELETE /v1/admin/session", a.endSession)
+	mux.Handle("GET /v1/admin/openapi.yaml", a.authenticated(a.admins.owner, a.adminOpenAPI))
 	mux.Handle("GET /v1/admin/payments", a.authenticated(a.admins.owner, a.adminListPayments))
 	mux.Handle("GET /v1/admin/payments/{id}", a.authenticated(a.admins.owner, a.adminGetPayment))
 	mux.Handle("POST /v1/admin/payments/{id}/refunds", a.authenticated(a.admins.owner, a.adminCreateRefund))

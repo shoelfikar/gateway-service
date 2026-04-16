@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -136,7 +137,7 @@ func sources(t *testing.T) map[string]*ast.File {
 }
 
 // internal are the routes that only our own pages and Docker use.
-var internal = []string{"GET /healthz", "GET /v1/checkout/{token}"}
+var internal = []string{"GET /healthz", "GET /v1/admin/openapi.yaml", "GET /v1/checkout/{token}"}
 
 func TestRoutesAreInContract(t *testing.T) {
 	var inCode, written []string
@@ -173,6 +174,20 @@ func TestRoutesAreInContract(t *testing.T) {
 	for _, route := range append(written, internal...) {
 		if !slices.Contains(inCode, route) {
 			t.Errorf("the code does not have %s", route)
+		}
+	}
+}
+
+func TestContractIsForAdmins(t *testing.T) {
+	const path = "/v1/admin/openapi.yaml"
+	w := call(t, &payments{}, "GET", path, "", map[string]string{"Authorization": "Bearer session"})
+	want, err := os.ReadFile("openapi.yaml")
+	if err != nil || w.Code != 200 || w.Header().Get("Content-Type") != "application/yaml" || w.Body.String() != string(want) {
+		t.Errorf("got %d %v, %v", w.Code, w.Header(), err)
+	}
+	for _, token := range []string{"none", "Bearer good", "Bearer "} {
+		if w := call(t, &payments{}, "GET", path, "", map[string]string{"Authorization": token}); w.Code != 401 || strings.Contains(w.Body.String(), "openapi") {
+			t.Errorf("with %q: got %d", token, w.Code)
 		}
 	}
 }

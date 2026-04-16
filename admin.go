@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,9 @@ import (
 )
 
 const sessionTime = 12 * time.Hour
+
+//go:embed openapi.yaml
+var openAPI []byte
 
 var (
 	errNoSession = errors.New("the session is missing, over or revoked")
@@ -179,6 +183,13 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// adminOpenAPI gives the contract to the page in the dashboard.
+func (a *api) adminOpenAPI(w http.ResponseWriter, _ *http.Request, _ string) {
+	w.Header().Set("Content-Type", "application/yaml")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(openAPI) // the client is gone if this fails
 }
 
 func (a *api) adminListPayments(w http.ResponseWriter, r *http.Request, _ string) {

@@ -42,6 +42,9 @@ func TestCreateRefund(t *testing.T) {
 	if w.Code != 201 || w.Header().Get("Idempotent-Replayed") != "true" || p.refunded.GetAttemptId() != "att1" {
 		t.Errorf("got %d %v, sent %v", w.Code, w.Header(), p.refunded)
 	}
+	if w := call(t, p, "POST", refundPath, `{"amount_idr":3000,"attempt_id":null}`, nil); w.Code != 201 || p.refunded.GetAttemptId() != "" {
+		t.Errorf("no attempt: got %d, sent %v", w.Code, p.refunded)
+	}
 }
 
 func TestBadRefunds(t *testing.T) {

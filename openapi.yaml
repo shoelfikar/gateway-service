@@ -313,13 +313,16 @@ paths:
       parameters:
         - name: status
           in: query
+          allowEmptyValue: true
           schema: {$ref: "#/components/schemas/PaymentStatus"}
         - name: method
           in: query
           description: Jika dipakai bersama `provider`, satu percobaan harus cocok dengan keduanya.
+          allowEmptyValue: true
           schema: {$ref: "#/components/schemas/Method"}
         - name: provider
           in: query
+          allowEmptyValue: true
           schema: {$ref: "#/components/schemas/Provider"}
         - $ref: "#/components/parameters/After"
       responses:
@@ -596,6 +599,7 @@ paths:
       parameters:
         - name: status
           in: query
+          allowEmptyValue: true
           schema: {$ref: "#/components/schemas/ReviewStatus"}
         - $ref: "#/components/parameters/After"
       responses:
@@ -826,6 +830,7 @@ components:
       name: after
       in: query
       description: ID terakhir di halaman sebelumnya. Kosongkan untuk halaman pertama.
+      allowEmptyValue: true
       schema: {type: string, format: uuid}
 
   headers:
@@ -1068,8 +1073,9 @@ components:
           minimum: 1
           description: Rupiah, ditulis tanpa desimal. Paling banyak sisa yang belum dikembalikan. Kirim seluruh jumlahnya untuk refund penuh.
         attempt_id:
-          type: string
-          description: Percobaan yang uangnya dikembalikan. Hanya wajib jika beberapa percobaan lunas.
+          type: [string, "null"]
+          maxLength: 36
+          description: Percobaan yang uangnya dikembalikan. Hanya wajib jika beberapa percobaan lunas. `null` sama dengan tidak diisi.
 
     Method: {type: string, enum: [qris, va, ovo, dana, shopeepay]}
     Provider: {type: string, enum: [xendit]}

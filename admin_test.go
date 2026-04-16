@@ -89,7 +89,7 @@ func TestAdminPayments(t *testing.T) {
 	if w := call(t, &payments{err: status.Error(codes.NotFound, "")}, "GET", "/v1/admin/payments/x", "", session); w.Code != 404 {
 		t.Errorf("got %d", w.Code)
 	}
-	for _, q := range []string{"status=x", "status=unspecified", "method=cash", "provider=stripe"} {
+	for _, q := range []string{"status=x", "status=PAID", "status=unspecified", "method=cash", "provider=stripe"} {
 		if w := call(t, p, "GET", "/v1/admin/payments?"+q, "", session); w.Code != 400 {
 			t.Errorf("%s: got %d", q, w.Code)
 		}

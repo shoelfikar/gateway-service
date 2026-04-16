@@ -220,11 +220,12 @@ func (a *api) adminListPayments(w http.ResponseWriter, r *http.Request, _ string
 
 // filter reads a query parameter as the number of an enum. It is 0 if missing.
 func filter(q url.Values, name, prefix string, values map[string]int32) (int32, bool) {
-	if q.Get(name) == "" {
+	want := q.Get(name)
+	if want == "" {
 		return 0, true
 	}
-	v := values[prefix+strings.ToUpper(q.Get(name))]
-	return v, v != 0
+	v := values[prefix+strings.ToUpper(want)]
+	return v, v != 0 && want == strings.ToLower(want)
 }
 
 func (a *api) adminGetPayment(w http.ResponseWriter, r *http.Request, _ string) {

@@ -29,7 +29,9 @@ import (
 // for a provider and its database.
 const callTimeout = 35 * time.Second
 
-// methods are the ones a merchant can ask for, with their limits at Xendit.
+// methods are the ones a merchant can ask for, with their limits at Xendit. The
+// limits at Midtrans are the same or wider.
+// https://docs.midtrans.com/docs/is-there-a-minimum-and-maximum-transaction-value-that-i-can-charge-with-midtrans
 var methods = map[string]struct {
 	id       commonv1.Method
 	min, max int64

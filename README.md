@@ -68,6 +68,7 @@ QRIS, DANA, dan ShopeePay mendukung refund. VA dan OVO tidak. Jawaban 201 memuat
 | Refund lain untuk percobaan itu belum selesai | 409 `refund_in_progress` dengan `Retry-After` |
 | Pembayaran baru saja lunas dan provider belum siap | 409 `refund_not_ready` dengan `Retry-After` |
 | Jumlahnya melebihi sisa | 422 `refund_too_large` |
+| Jumlahnya kurang dari seluruh uangnya, untuk ShopeePay lewat Midtrans | 422 `full_refund_only` |
 | Admin sudah menangani uangnya di luar sistem | 409 `handled_outside` |
 | Tidak ada percobaan yang lunas, atau metodenya tidak mendukung refund | 422 `not_refundable` |
 | Beberapa percobaan lunas dan `attempt_id` kosong | 422 `attempt_id_required` |

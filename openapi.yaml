@@ -211,7 +211,7 @@ paths:
       tags: [Refund]
       summary: Buat refund
       description: |
-        Mengembalikan seluruh atau sebagian uang ke pelanggan. QRIS, DANA, dan ShopeePay mendukung refund. Virtual account dan OVO tidak.
+        Mengembalikan seluruh atau sebagian uang ke pelanggan. QRIS, DANA, dan ShopeePay mendukung refund. ShopeePay lewat Midtrans hanya bisa dikembalikan penuh. Virtual account dan OVO tidak.
 
         Status pembayaran tetap `paid`. Status refund yang terbaru ada di `refunds` pada `GET /v1/payments/{id}`.
 
@@ -909,6 +909,7 @@ components:
         - `not_refundable`: tidak ada percobaan yang lunas, atau metodenya tidak mendukung refund.
         - `attempt_id_required`: beberapa percobaan lunas. Pilih salah satu dengan `attempt_id`.
         - `refund_too_large`: jumlahnya melebihi sisa yang bisa dikembalikan.
+        - `full_refund_only`: provider hanya mengembalikan seluruh jumlahnya. Ini berlaku untuk ShopeePay lewat Midtrans.
       content:
         application/json:
           schema:
@@ -917,7 +918,7 @@ components:
               - properties:
                   error:
                     properties:
-                      code: {enum: [idempotency_key_reused, not_refundable, attempt_id_required, refund_too_large]}
+                      code: {enum: [idempotency_key_reused, not_refundable, attempt_id_required, refund_too_large, full_refund_only]}
     InvalidLogin:
       description: |
         - `invalid_request`: isinya bukan JSON dengan `email` dan `password`, atau lebih dari 4 KB.

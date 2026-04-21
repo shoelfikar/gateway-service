@@ -278,6 +278,9 @@ func writeCallError(w http.ResponseWriter, r *http.Request, err error) {
 		case paymentv1.ErrorReason_ERROR_REASON_REFUND_TOO_LARGE.String():
 			writeError(w, http.StatusUnprocessableEntity, "refund_too_large", "at most "+info.GetMetadata()["refundable_idr"]+" can still be refunded")
 			return
+		case paymentv1.ErrorReason_ERROR_REASON_FULL_REFUND_ONLY.String():
+			writeError(w, http.StatusUnprocessableEntity, "full_refund_only", "the provider only refunds the whole amount of "+info.GetMetadata()["refundable_idr"])
+			return
 		case paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS.String():
 			w.Header().Set("Retry-After", "5")
 			writeError(w, http.StatusConflict, "refund_in_progress", "another refund of this payment is not finished")

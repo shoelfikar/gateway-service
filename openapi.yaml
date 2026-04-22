@@ -1079,7 +1079,7 @@ components:
           description: Percobaan yang uangnya dikembalikan. Hanya wajib jika beberapa percobaan lunas. `null` sama dengan tidak diisi.
 
     Method: {type: string, enum: [qris, va, ovo, dana, shopeepay]}
-    Provider: {type: string, enum: [xendit, midtrans]}
+    Provider: {type: string, enum: [xendit, midtrans, doku]}
     PaymentStatus:
       type: string
       enum: [open, paid, expired]

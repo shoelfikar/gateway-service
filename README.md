@@ -35,6 +35,8 @@ curl -i http://127.0.0.1:18080/v1/payments \
 
 Untuk OVO, pastikan nomornya benar sebelum mengirim. Permintaan bayar langsung masuk ke ponsel itu, dan percobaan lain ditolak sampai OVO menyatakan gagal atau kedaluwarsa, paling lama 17 menit.
 
+DOKU baru menjawab setelah pelanggan bertindak di aplikasi OVO. Jawaban 201 untuk OVO lewat DOKU tidak menunggunya, jadi percobaannya masih `sending`. Permintaan ulang dengan key yang sama mendapat jawaban yang sama. Hasilnya datang lewat notifikasi atau `GET /v1/payments/{id}`.
+
 Jawaban 201 memuat ID pembayaran, `checkout_url`, dan daftar percobaan. Arahkan pelanggan ke `checkout_url`.
 
 `GET /v1/payments/{id}` mengembalikan bentuk yang sama dengan status terbaru.
@@ -107,7 +109,7 @@ Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan ke
 | `state` | Arti |
 |---|---|
 | `ready` | Pelanggan bisa membayar dengan `qr_string`, dengan `virtual_account` yang berisi `bank` dan `number`, lewat `redirect_url`, atau di aplikasi OVO |
-| `preparing` | Kode, nomor, atau tautan masih dibuat, hasilnya sedang dicari, atau yang hilang sedang diganti |
+| `preparing` | Kode, nomor, atau tautan masih dibuat, hasilnya sedang dicari, atau yang hilang sedang diganti. Untuk OVO, permintaannya mungkin sudah ada di ponsel pelanggan |
 | `unavailable` | Tidak ada kode, nomor, atau tautan yang bisa dibayar |
 | `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
 | `paid` | Lunas |

@@ -107,7 +107,7 @@ Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan ke
 | `state` | Arti |
 |---|---|
 | `ready` | Pelanggan bisa membayar dengan `qr_string`, dengan `virtual_account` yang berisi `bank` dan `number`, lewat `redirect_url`, atau di aplikasi OVO |
-| `preparing` | Kode, nomor, atau tautan masih dibuat, atau hasilnya sedang dicari |
+| `preparing` | Kode, nomor, atau tautan masih dibuat, hasilnya sedang dicari, atau yang hilang sedang diganti |
 | `unavailable` | Tidak ada kode, nomor, atau tautan yang bisa dibayar |
 | `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
 | `paid` | Lunas |

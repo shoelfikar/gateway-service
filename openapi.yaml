@@ -55,7 +55,7 @@ paths:
       tags: [Pembayaran]
       summary: Buat pembayaran
       description: |
-        Untuk OVO, permintaan bayar langsung masuk ke ponsel pelanggan. Pastikan nomornya benar, karena percobaan lain ditolak sampai OVO menyatakan gagal atau kedaluwarsa, paling lama 17 menit.
+        Untuk OVO, permintaan bayar langsung masuk ke ponsel pelanggan. Pastikan nomornya benar, karena percobaan lain ditolak sampai OVO menyatakan gagal atau kedaluwarsa, paling lama 17 menit. Jika provider baru menjawab setelah pelanggan bertindak, jawaban ini datang lebih dulu dengan percobaan `sending`.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -1116,7 +1116,7 @@ components:
           type: string
           enum: [sending, unknown, pending, paid, failed, expired, not_created]
           description: |
-            - `sending`: sedang dikirim ke provider.
+            - `sending`: sedang dikirim ke provider. OVO lewat DOKU tetap `sending` sampai pelanggan bertindak, sekitar 70 detik jika tidak.
             - `unknown`: jawaban provider tidak jelas dan sedang dicari. Ini bukan kegagalan.
             - `pending`: menunggu pelanggan membayar.
             - `paid`: uangnya diterima.

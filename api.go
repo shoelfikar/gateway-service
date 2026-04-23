@@ -31,7 +31,8 @@ const callTimeout = 35 * time.Second
 
 // methods are the ones a merchant can ask for, with their limits at Xendit. The
 // limits at Midtrans are the same or wider. Those at DOKU too, except that its
-// sandbox refuses exactly 20,000,000 for DANA and ShopeePay.
+// sandbox refuses exactly 20,000,000 for DANA and ShopeePay, and more than
+// 10,000,000 for OVO.
 // https://docs.midtrans.com/docs/is-there-a-minimum-and-maximum-transaction-value-that-i-can-charge-with-midtrans
 var methods = map[string]struct {
 	id       commonv1.Method

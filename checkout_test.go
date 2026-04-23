@@ -47,6 +47,7 @@ func TestCheckoutState(t *testing.T) {
 		pending    = paymentv1.AttemptStatus_ATTEMPT_STATUS_PENDING
 		paidA      = paymentv1.AttemptStatus_ATTEMPT_STATUS_PAID
 		failed     = paymentv1.AttemptStatus_ATTEMPT_STATUS_FAILED
+		expiredA   = paymentv1.AttemptStatus_ATTEMPT_STATUS_EXPIRED
 		notCreated = paymentv1.AttemptStatus_ATTEMPT_STATUS_NOT_CREATED
 	)
 	now := time.Now()
@@ -70,6 +71,9 @@ func TestCheckoutState(t *testing.T) {
 	usedWallet.ExpiresAt = timestamppb.New(now)
 	over := attempt(pending, "over")
 	over.ExpiresAt = timestamppb.New(now)
+	notSent, refused := attempt(notCreated, ""), attempt(notCreated, "")
+	notSent.NotCreatedReason = paymentv1.NotCreatedReason_NOT_CREATED_REASON_NOT_SENT
+	refused.NotCreatedReason = paymentv1.NotCreatedReason_NOT_CREATED_REASON_REJECTED
 	for name, c := range map[string]struct {
 		status   paymentv1.PaymentStatus
 		left     time.Duration
@@ -81,7 +85,16 @@ func TestCheckoutState(t *testing.T) {
 		"first request runs":          {open, time.Hour, []*paymentv1.Attempt{attempt(sending, "")}, statePreparing, ""},
 		"lost answer":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, "")}, statePreparing, ""},
 		"replacement":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(pending, "b")}, stateReady, "b"},
-		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(notCreated, "")}, statePreparing, ""},
+		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), notSent}, statePreparing, ""},
+		"found without its code":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, statePreparing, ""},
+		"found, new one runs":         {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(sending, "")}, statePreparing, ""},
+		"found, new one not sent":     {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), notSent}, statePreparing, ""},
+		"found, new one has a code":   {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(pending, "b")}, stateReady, "b"},
+		"found, new one refused":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), refused}, stateUnavailable, ""},
+		"found, new one failed":       {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(failed, "b")}, stateUnavailable, ""},
+		"found, new one expired":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(expiredA, "b")}, stateUnavailable, ""},
+		"found, new code is over":     {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), over}, stateUnavailable, ""},
+		"old code outlives a new one": {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(failed, "b")}, stateReady, "a"},
 		"replacement lost, old found": {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(unknown, "")}, stateReady, "a"},
 		"both found":                  {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(pending, "b")}, stateReady, "b"},
 		"virtual account":             {open, time.Hour, []*paymentv1.Attempt{va}, stateReady, "va"},
@@ -91,7 +104,6 @@ func TestCheckoutState(t *testing.T) {
 		"wallet":                      {open, 24 * time.Hour, []*paymentv1.Attempt{wallet}, stateReady, "wallet"},
 		"wallet after a QR code":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), wallet}, stateReady, "wallet"},
 		"wallet link is over":         {open, 24 * time.Hour, []*paymentv1.Attempt{usedWallet}, stateUnavailable, ""},
-		"nothing to pay with":         {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, stateUnavailable, ""},
 		"wrong amount on an account":  {open, time.Hour, []*paymentv1.Attempt{va, attempt(paidA, "b")}, stateUnavailable, ""},
 		"failed":                      {open, time.Hour, []*paymentv1.Attempt{attempt(failed, "a")}, stateUnavailable, ""},
 		"code is over":                {open, time.Hour, []*paymentv1.Attempt{over}, stateUnavailable, ""},

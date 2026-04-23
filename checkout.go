@@ -77,6 +77,18 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 		out.State = stateExpired
 		return out
 	}
+	prepare := func(t *paymentv1.Attempt) {
+		if out.State != stateReady {
+			out.State, out.Method = statePreparing, enumName(t.GetMethod(), "METHOD_")
+		}
+	}
+	// No other attempt follows one that the customer could pay or that a provider
+	// refused.
+	stop := func() {
+		if out.State == statePreparing {
+			out = base
+		}
+	}
 	// The newest code wins, so a late answer to a lost request does not swap the
 	// code in front of the customer.
 	for _, t := range p.GetAttempts() {
@@ -85,7 +97,14 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 			// The amount was wrong. Do not ask for more money.
 			return base
 		case paymentv1.AttemptStatus_ATTEMPT_STATUS_PENDING:
+			if t.GetInstruction() == nil && t.GetMethod() != commonv1.Method_METHOD_OVO {
+				// The answer with the code got lost. payment-service is getting it
+				// back or making another attempt.
+				prepare(t)
+				continue
+			}
 			if !now.Before(t.GetExpiresAt().AsTime()) {
+				stop()
 				continue
 			}
 			ready := base
@@ -98,10 +117,6 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 				ready.VirtualAccount = &virtualAccountJSON{i.VirtualAccount.GetBank(), i.VirtualAccount.GetNumber()}
 			case *commonv1.Instruction_RedirectUrl:
 				ready.RedirectURL = i.RedirectUrl
-			default:
-				if t.GetMethod() != commonv1.Method_METHOD_OVO {
-					continue
-				}
 			}
 			out = ready
 		case paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING, paymentv1.AttemptStatus_ATTEMPT_STATUS_UNKNOWN:
@@ -109,8 +124,12 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 			if t.GetMethod() == commonv1.Method_METHOD_OVO && !now.Before(p.GetLockedUntil().AsTime()) {
 				continue
 			}
-			if out.State != stateReady {
-				out.State, out.Method = statePreparing, enumName(t.GetMethod(), "METHOD_")
+			prepare(t)
+		case paymentv1.AttemptStatus_ATTEMPT_STATUS_FAILED, paymentv1.AttemptStatus_ATTEMPT_STATUS_EXPIRED:
+			stop()
+		case paymentv1.AttemptStatus_ATTEMPT_STATUS_NOT_CREATED:
+			if t.GetNotCreatedReason() != paymentv1.NotCreatedReason_NOT_CREATED_REASON_NOT_SENT {
+				stop()
 			}
 		}
 	}

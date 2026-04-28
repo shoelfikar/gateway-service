@@ -80,6 +80,9 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 	prepare := func(t *paymentv1.Attempt) {
 		if out.State != stateReady {
 			out.State, out.Method = statePreparing, enumName(t.GetMethod(), "METHOD_")
+			if t.GetMethod() == commonv1.Method_METHOD_OVO {
+				out.ExpiresAt = t.GetExpiresAt().AsTime() // the phone may already ask
+			}
 		}
 	}
 	// No other attempt follows one that the customer could pay or that a provider
@@ -120,8 +123,8 @@ func checkout(p *paymentv1.Payment, now time.Time) checkoutJSON {
 			}
 			out = ready
 		case paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING, paymentv1.AttemptStatus_ATTEMPT_STATUS_UNKNOWN:
-			// Without a lock, OVO has stopped asking the customer.
-			if t.GetMethod() == commonv1.Method_METHOD_OVO && !now.Before(p.GetLockedUntil().AsTime()) {
+			// OVO stops asking the customer long before the lock ends.
+			if t.GetMethod() == commonv1.Method_METHOD_OVO && !now.Before(t.GetExpiresAt().AsTime()) {
 				continue
 			}
 			prepare(t)

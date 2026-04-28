@@ -71,6 +71,8 @@ func TestCheckoutState(t *testing.T) {
 	usedWallet.ExpiresAt = timestamppb.New(now)
 	over := attempt(pending, "over")
 	over.ExpiresAt = timestamppb.New(now)
+	shortLost := attempt(unknown, "")
+	shortLost.ExpiresAt = timestamppb.New(now.Add(time.Minute))
 	notSent, refused := attempt(notCreated, ""), attempt(notCreated, "")
 	notSent.NotCreatedReason = paymentv1.NotCreatedReason_NOT_CREATED_REASON_NOT_SENT
 	refused.NotCreatedReason = paymentv1.NotCreatedReason_NOT_CREATED_REASON_REJECTED
@@ -84,6 +86,7 @@ func TestCheckoutState(t *testing.T) {
 		"code":                        {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a")}, stateReady, "a"},
 		"first request runs":          {open, time.Hour, []*paymentv1.Attempt{attempt(sending, "")}, statePreparing, ""},
 		"lost answer":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, "")}, statePreparing, ""},
+		"lost, its end is no help":    {open, time.Hour, []*paymentv1.Attempt{shortLost}, statePreparing, ""},
 		"replacement":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(pending, "b")}, stateReady, "b"},
 		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), notSent}, statePreparing, ""},
 		"found without its code":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, statePreparing, ""},
@@ -168,12 +171,14 @@ func TestOVOCheckout(t *testing.T) {
 		state, method     string
 		endsWithTheMethod bool
 	}{
-		"asked":                  {pending, 15 * time.Minute, 17 * time.Minute, stateReady, "ovo", true},
-		"asking":                 {sending, 24 * time.Hour, 17 * time.Minute, statePreparing, "ovo", false},
-		"lost answer":            {unknown, 24 * time.Hour, time.Second, statePreparing, "ovo", false},
-		"lost, the lock is over": {unknown, 24 * time.Hour, 0, stateUnavailable, "", false},
-		"nobody approved it":     {pending, 0, 2 * time.Minute, stateUnavailable, "", false},
-		"refused":                {failed, 15 * time.Minute, 0, stateUnavailable, "", false},
+		"asked":                     {pending, 15 * time.Minute, 17 * time.Minute, stateReady, "ovo", true},
+		"asking":                    {sending, 70 * time.Second, 17 * time.Minute, statePreparing, "ovo", true},
+		"lost answer":               {unknown, time.Second, 16 * time.Minute, statePreparing, "ovo", true},
+		"still sending, but over":   {sending, 0, 16 * time.Minute, stateUnavailable, "", false},
+		"lost, the phone is silent": {unknown, 0, 16 * time.Minute, stateUnavailable, "", false},
+		"lost, the lock is over":    {unknown, -16 * time.Minute, 0, stateUnavailable, "", false},
+		"nobody approved it":        {pending, 0, 2 * time.Minute, stateUnavailable, "", false},
+		"refused":                   {failed, 15 * time.Minute, 0, stateUnavailable, "", false},
 	} {
 		got := checkout(&paymentv1.Payment{
 			Status: paymentv1.PaymentStatus_PAYMENT_STATUS_OPEN, ExpiresAt: timestamppb.New(now.Add(24 * time.Hour)), LockedUntil: timestamppb.New(now.Add(tt.lock)),

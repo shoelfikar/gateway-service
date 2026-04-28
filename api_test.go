@@ -29,13 +29,18 @@ import (
 
 // payments is payment-service. It keeps the last request.
 type payments struct {
-	created  *paymentv1.CreatePaymentRequest
-	got      *paymentv1.GetPaymentRequest
-	token    string
-	listed   *paymentv1.AdminListPaymentsRequest
-	adminGot string
-	replayed bool
-	err      error
+	created       *paymentv1.CreatePaymentRequest
+	got           *paymentv1.GetPaymentRequest
+	token         string
+	listed        *paymentv1.AdminListPaymentsRequest
+	adminGot      string
+	refunded      *paymentv1.CreateRefundRequest
+	adminRefunded *paymentv1.AdminCreateRefundRequest
+	decided       *paymentv1.AdminDecideRefundRequest
+	reviews       *paymentv1.AdminListReviewsRequest
+	closed        *paymentv1.AdminCloseReviewRequest
+	replayed      bool
+	err           error
 }
 
 var stored = &paymentv1.Payment{
@@ -49,11 +54,16 @@ var stored = &paymentv1.Payment{
 }
 
 const storedJSON = `{"id":"pay1","order_reference":"order-1","amount_idr":10000,"status":"open","checkout_url":"https://pay.example.com/token1","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z",` +
-	`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z"}]}` + "\n"
+	`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z"}],"refunds":[]}` + "\n"
 
 func (p *payments) CreatePayment(_ context.Context, r *paymentv1.CreatePaymentRequest, _ ...grpc.CallOption) (*paymentv1.CreatePaymentResponse, error) {
 	p.created = r
 	return &paymentv1.CreatePaymentResponse{Payment: stored, Replayed: p.replayed}, p.err
+}
+
+func (p *payments) CreateRefund(_ context.Context, r *paymentv1.CreateRefundRequest, _ ...grpc.CallOption) (*paymentv1.CreateRefundResponse, error) {
+	p.refunded = r
+	return &paymentv1.CreateRefundResponse{Refund: storedRefund, Replayed: p.replayed}, p.err
 }
 
 func (p *payments) GetPayment(_ context.Context, r *paymentv1.GetPaymentRequest, _ ...grpc.CallOption) (*paymentv1.GetPaymentResponse, error) {
@@ -79,6 +89,44 @@ func (p *payments) AdminGetPayment(_ context.Context, r *paymentv1.AdminGetPayme
 	return &paymentv1.AdminGetPaymentResponse{Payment: stored}, p.err
 }
 
+func (p *payments) AdminCreateRefund(_ context.Context, r *paymentv1.AdminCreateRefundRequest, _ ...grpc.CallOption) (*paymentv1.AdminCreateRefundResponse, error) {
+	p.adminRefunded = r
+	return &paymentv1.AdminCreateRefundResponse{Refund: storedRefund, Replayed: p.replayed}, p.err
+}
+
+func (p *payments) AdminDecideRefund(_ context.Context, r *paymentv1.AdminDecideRefundRequest, _ ...grpc.CallOption) (*paymentv1.AdminDecideRefundResponse, error) {
+	p.decided = r
+	out := proto.CloneOf(stored)
+	f := proto.CloneOf(storedRefund)
+	f.Status, f.ReferenceId, f.ProviderRefundId, f.ProviderCode = r.GetStatus(), "refundref1", "rfd-1", "INELIGIBLE_TRANSACTION"
+	f.Decision = &paymentv1.RefundDecision{AdminId: r.GetAdminId(), Status: r.GetStatus(), Note: r.GetNote(), DecidedAt: f.CreatedAt}
+	out.Refunds = []*paymentv1.Refund{f}
+	out.Attempts[0].ProviderTransactionId, out.Attempts[0].UnknownAt = "pr-1", f.CreatedAt
+	return &paymentv1.AdminDecideRefundResponse{Payment: out}, p.err
+}
+
+var storedReview = &paymentv1.Review{
+	Id: "review1", PaymentId: "pay1", OrderReference: "order-1", AttemptId: "att1", Method: commonv1.Method_METHOD_VA, Provider: commonv1.Provider_PROVIDER_XENDIT, ProviderTransactionId: "pr-2",
+	AmountIdr: 10_000, Reason: paymentv1.ReviewReason_REVIEW_REASON_EXTRA_PAYMENT, Status: paymentv1.ReviewStatus_REVIEW_STATUS_OPEN,
+	PaidAt: timestamppb.New(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)), CreatedAt: timestamppb.New(time.Date(2026, 12, 28, 2, 0, 0, 0, time.UTC)),
+	RefundableIdr: 7000, RefundInProgress: true,
+}
+
+func (p *payments) AdminListReviews(_ context.Context, r *paymentv1.AdminListReviewsRequest, _ ...grpc.CallOption) (*paymentv1.AdminListReviewsResponse, error) {
+	p.reviews = r
+	if r.GetStatus() == paymentv1.ReviewStatus_REVIEW_STATUS_DONE {
+		return &paymentv1.AdminListReviewsResponse{}, p.err
+	}
+	return &paymentv1.AdminListReviewsResponse{Reviews: []*paymentv1.Review{storedReview}, More: true}, p.err
+}
+
+func (p *payments) AdminCloseReview(_ context.Context, r *paymentv1.AdminCloseReviewRequest, _ ...grpc.CallOption) (*paymentv1.AdminCloseReviewResponse, error) {
+	p.closed = r
+	out := proto.CloneOf(storedReview)
+	out.Status, out.DoneAt, out.AdminId, out.Note = paymentv1.ReviewStatus_REVIEW_STATUS_DONE, out.CreatedAt, r.GetAdminId(), r.GetNote()
+	return &paymentv1.AdminCloseReviewResponse{Review: out}, p.err
+}
+
 const body = `{"order_reference":"order-1","amount_idr":10000,"method":"qris"}`
 
 // ovo is a request to pay with OVO.
@@ -87,8 +135,9 @@ func ovo(phone string) string {
 }
 
 // call sends a request with a good API key. Header values replace the default,
-// and "none" removes it.
-func call(p *payments, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+// and "none" removes it. The answer must be one that openapi.yaml describes.
+func call(t *testing.T, p *payments, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
 	mux := http.NewServeMux()
 	(&api{payments: p, admins: fakeAdmins{}, checkoutURL: "https://pay.example.com/", merchantOf: func(_ context.Context, key string) (string, error) {
 		switch key {
@@ -110,12 +159,14 @@ func call(p *payments, method, path, body string, headers map[string]string) *ht
 	}
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
+	_, route := mux.Handler(r)
+	matchContract(t, route, w)
 	return w
 }
 
 func TestCreatePayment(t *testing.T) {
 	p := &payments{}
-	w := call(p, "POST", "/v1/payments", body, nil)
+	w := call(t, p, "POST", "/v1/payments", body, nil)
 	if w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "" {
 		t.Errorf("got %d %v %s", w.Code, w.Header(), w.Body)
 	}
@@ -124,22 +175,22 @@ func TestCreatePayment(t *testing.T) {
 	if !proto.Equal(p.created, want) {
 		t.Errorf("got %v", p.created)
 	}
-	w = call(p, "POST", "/v1/payments", strings.Replace(body, "qris", "va", 1), nil)
+	w = call(t, p, "POST", "/v1/payments", strings.Replace(body, "qris", "va", 1), nil)
 	if w.Code != 201 || p.created.GetMethod() != commonv1.Method_METHOD_VA || p.created.GetAmountIdr() != 10_000 {
 		t.Errorf("virtual account: got %d, sent %v", w.Code, p.created)
 	}
 	for name, method := range map[string]commonv1.Method{"dana": commonv1.Method_METHOD_DANA, "shopeepay": commonv1.Method_METHOD_SHOPEEPAY} {
-		if w := call(p, "POST", "/v1/payments", strings.Replace(body, "qris", name, 1), nil); w.Code != 201 || p.created.GetMethod() != method {
+		if w := call(t, p, "POST", "/v1/payments", strings.Replace(body, "qris", name, 1), nil); w.Code != 201 || p.created.GetMethod() != method {
 			t.Errorf("%s: got %d, sent %v", name, w.Code, p.created)
 		}
 	}
 	for _, phone := range []string{"081234567890", "6281234567890", "+6281234567890"} {
-		if w := call(p, "POST", "/v1/payments", ovo(phone), nil); w.Code != 201 || p.created.GetMethod() != commonv1.Method_METHOD_OVO || p.created.GetCustomerPhone() != "+6281234567890" {
+		if w := call(t, p, "POST", "/v1/payments", ovo(phone), nil); w.Code != 201 || p.created.GetMethod() != commonv1.Method_METHOD_OVO || p.created.GetCustomerPhone() != "+6281234567890" {
 			t.Errorf("OVO with %s: got %d, sent %v", phone, w.Code, p.created)
 		}
 	}
 	p.replayed = true
-	if w := call(p, "POST", "/v1/payments", body, nil); w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "true" {
+	if w := call(t, p, "POST", "/v1/payments", body, nil); w.Code != 201 || w.Body.String() != storedJSON || w.Header().Get("Idempotent-Replayed") != "true" {
 		t.Errorf("replayed: got %d %v %s", w.Code, w.Header(), w.Body)
 	}
 }
@@ -207,7 +258,7 @@ func TestBadRequests(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &payments{}
-			w := call(p, "POST", "/v1/payments", tt.body, tt.headers)
+			w := call(t, p, "POST", "/v1/payments", tt.body, tt.headers)
 			if w.Code != tt.code || (p.created != nil) != (tt.code == 201) || !json.Valid(w.Body.Bytes()) {
 				t.Errorf("got %d %s, sent %v", w.Code, w.Body, p.created)
 			}
@@ -221,14 +272,17 @@ func TestBadRequests(t *testing.T) {
 	}
 }
 
-func TestCallErrors(t *testing.T) {
-	refused := func(code codes.Code, reason paymentv1.ErrorReason) error {
-		s, err := status.New(code, "secret detail").WithDetails(&errdetails.ErrorInfo{Reason: reason.String(), Metadata: map[string]string{"payment_id": "pay1"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s.Err()
+// refused is an error of payment-service with a reason.
+func refused(t *testing.T, code codes.Code, reason paymentv1.ErrorReason) error {
+	t.Helper()
+	s, err := status.New(code, "secret detail").WithDetails(&errdetails.ErrorInfo{Reason: reason.String(), Metadata: map[string]string{"payment_id": "pay1", "refundable_idr": "7000"}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	return s.Err()
+}
+
+func TestCallErrors(t *testing.T) {
 	for _, tt := range []struct {
 		err        error
 		code       int
@@ -236,16 +290,15 @@ func TestCallErrors(t *testing.T) {
 		paymentID  string
 		retryAfter string
 	}{
-		{refused(codes.AlreadyExists, paymentv1.ErrorReason_ERROR_REASON_ORDER_REFERENCE_USED), 409, "order_reference_used", "pay1", ""},
-		{refused(codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REQUEST_IN_PROGRESS), 409, "request_in_progress", "", "2"},
-		{refused(codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_IDEMPOTENCY_KEY_REUSED), 422, "idempotency_key_reused", "", ""},
-		{refused(codes.Unavailable, paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE), 503, "providers_unavailable", "", ""},
+		{refused(t, codes.AlreadyExists, paymentv1.ErrorReason_ERROR_REASON_ORDER_REFERENCE_USED), 409, "order_reference_used", "pay1", ""},
+		{refused(t, codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REQUEST_IN_PROGRESS), 409, "request_in_progress", "", "2"},
+		{refused(t, codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_IDEMPOTENCY_KEY_REUSED), 422, "idempotency_key_reused", "", ""},
+		{refused(t, codes.Unavailable, paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE), 503, "providers_unavailable", "", ""},
 		{status.Error(codes.Unavailable, "secret detail"), 503, "unavailable", "", ""},
 		{status.Error(codes.DeadlineExceeded, "secret detail"), 503, "unavailable", "", ""},
-		{status.Error(codes.NotFound, "secret detail"), 404, "not_found", "", ""},
 		{status.Error(codes.Internal, "secret detail"), 500, "internal_error", "", ""},
 	} {
-		w := call(&payments{err: tt.err}, "POST", "/v1/payments", body, nil)
+		w := call(t, &payments{err: tt.err}, "POST", "/v1/payments", body, nil)
 		var got errorJSON
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
@@ -258,15 +311,15 @@ func TestCallErrors(t *testing.T) {
 
 func TestGetPayment(t *testing.T) {
 	p := &payments{}
-	w := call(p, "GET", "/v1/payments/pay1", "", nil)
+	w := call(t, p, "GET", "/v1/payments/pay1", "", nil)
 	if w.Code != 200 || w.Body.String() != storedJSON || !proto.Equal(p.got, &paymentv1.GetPaymentRequest{MerchantId: "m1", PaymentId: "pay1"}) {
 		t.Errorf("got %d %s, sent %v", w.Code, w.Body, p.got)
 	}
-	if w := call(&payments{}, "GET", "/v1/payments/pay1", "", map[string]string{"Authorization": "Bearer bad"}); w.Code != 401 {
+	if w := call(t, &payments{}, "GET", "/v1/payments/pay1", "", map[string]string{"Authorization": "Bearer bad"}); w.Code != 401 {
 		t.Errorf("got %d", w.Code)
 	}
-	if w := call(&payments{err: status.Error(codes.NotFound, "")}, "GET", "/v1/payments/%ff", "", nil); w.Code != 404 {
-		t.Errorf("got %d", w.Code)
+	if w := call(t, &payments{err: status.Error(codes.NotFound, "secret detail")}, "GET", "/v1/payments/%ff", "", nil); w.Code != 404 || !strings.Contains(w.Body.String(), `"not_found"`) || strings.Contains(w.Body.String(), "secret") {
+		t.Errorf("got %d %s", w.Code, w.Body)
 	}
 }
 

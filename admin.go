@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,18 +14,24 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	"golang.org/x/crypto/argon2"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
 	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
 )
 
 const sessionTime = 12 * time.Hour
+
+//go:embed openapi.yaml
+var openAPI []byte
 
 var (
 	errNoSession = errors.New("the session is missing, over or revoked")
@@ -178,6 +185,13 @@ func (a *api) endSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// adminOpenAPI gives the contract to the page in the dashboard.
+func (a *api) adminOpenAPI(w http.ResponseWriter, _ *http.Request, _ string) {
+	w.Header().Set("Content-Type", "application/yaml")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(openAPI) // the client is gone if this fails
+}
+
 func (a *api) adminListPayments(w http.ResponseWriter, r *http.Request, _ string) {
 	q := r.URL.Query()
 	in := &paymentv1.AdminListPaymentsRequest{AfterId: strings.ToValidUTF8(q.Get("after"), "")}
@@ -206,11 +220,12 @@ func (a *api) adminListPayments(w http.ResponseWriter, r *http.Request, _ string
 
 // filter reads a query parameter as the number of an enum. It is 0 if missing.
 func filter(q url.Values, name, prefix string, values map[string]int32) (int32, bool) {
-	if q.Get(name) == "" {
+	want := q.Get(name)
+	if want == "" {
 		return 0, true
 	}
-	v := values[prefix+strings.ToUpper(q.Get(name))]
-	return v, v != 0
+	v := values[prefix+strings.ToUpper(want)]
+	return v, v != 0 && want == strings.ToLower(want)
 }
 
 func (a *api) adminGetPayment(w http.ResponseWriter, r *http.Request, _ string) {
@@ -222,10 +237,152 @@ func (a *api) adminGetPayment(w http.ResponseWriter, r *http.Request, _ string) 
 	writeJSON(w, http.StatusOK, a.renderAdmin(res.GetPayment()))
 }
 
+// adminDecideRefund needs no Idempotency-Key. Only a refund that waits for a
+// decision takes one, so a repeated request changes nothing.
+func (a *api) adminDecideRefund(w http.ResponseWriter, r *http.Request, adminID string) {
+	var in struct {
+		Status string `json:"status"`
+		Note   string `json:"note"`
+	}
+	if !readNote(w, r, &in, &in.Note) {
+		return
+	}
+	to := map[string]paymentv1.RefundStatus{"succeeded": paymentv1.RefundStatus_REFUND_STATUS_SUCCEEDED, "failed": paymentv1.RefundStatus_REFUND_STATUS_FAILED}[in.Status]
+	if to == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "status must be succeeded or failed")
+		return
+	}
+	res, err := a.payments.AdminDecideRefund(r.Context(), &paymentv1.AdminDecideRefundRequest{
+		PaymentId: strings.ToValidUTF8(r.PathValue("id"), ""), RefundId: strings.ToValidUTF8(r.PathValue("refund"), ""), Status: to, Note: in.Note, AdminId: adminID,
+	})
+	if err != nil {
+		writeCallError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.renderAdmin(res.GetPayment()))
+}
+
+// readNote reads the body into in and checks its note. If it is false, the
+// request was answered.
+func readNote(w http.ResponseWriter, r *http.Request, in any, note *string) bool {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	d.DisallowUnknownFields()
+	if err := d.Decode(in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be a JSON object with only the documented fields")
+		return false
+	}
+	*note = strings.TrimSpace(*note)
+	if *note == "" || utf8.RuneCountInString(*note) > 1000 || strings.ContainsRune(*note, 0) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "note must have 1 to 1000 characters")
+		return false
+	}
+	return true
+}
+
+func (a *api) adminListReviews(w http.ResponseWriter, r *http.Request, _ string) {
+	q := r.URL.Query()
+	want, ok := filter(q, "status", "REVIEW_STATUS_", paymentv1.ReviewStatus_value)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_request", "status must be open or done")
+		return
+	}
+	res, err := a.payments.AdminListReviews(r.Context(), &paymentv1.AdminListReviewsRequest{Status: paymentv1.ReviewStatus(want), AfterId: strings.ToValidUTF8(q.Get("after"), "")})
+	if err != nil {
+		writeReviewError(w, r, err)
+		return
+	}
+	out := struct {
+		Reviews []reviewJSON `json:"reviews"`
+		More    bool         `json:"more"`
+	}{Reviews: []reviewJSON{}, More: res.GetMore()}
+	for _, v := range res.GetReviews() {
+		out.Reviews = append(out.Reviews, renderReview(v))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// adminCloseReview needs no Idempotency-Key. Only an open review can end, so a
+// repeated request changes nothing.
+func (a *api) adminCloseReview(w http.ResponseWriter, r *http.Request, adminID string) {
+	var in struct {
+		Note string `json:"note"`
+	}
+	if !readNote(w, r, &in, &in.Note) {
+		return
+	}
+	res, err := a.payments.AdminCloseReview(r.Context(), &paymentv1.AdminCloseReviewRequest{ReviewId: strings.ToValidUTF8(r.PathValue("id"), ""), Note: in.Note, AdminId: adminID})
+	if err != nil {
+		writeReviewError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, renderReview(res.GetReview()))
+}
+
+func writeReviewError(w http.ResponseWriter, r *http.Request, err error) {
+	if status.Code(err) == codes.NotFound {
+		writeError(w, http.StatusNotFound, "not_found", "no such review")
+		return
+	}
+	writeCallError(w, r, err)
+}
+
+type reviewJSON struct {
+	ID                    string     `json:"id"`
+	PaymentID             string     `json:"payment_id"`
+	OrderReference        string     `json:"order_reference"`
+	AttemptID             string     `json:"attempt_id"`
+	Method                string     `json:"method"`
+	Provider              string     `json:"provider"`
+	ProviderTransactionID string     `json:"provider_transaction_id"`
+	AmountIDR             int64      `json:"amount_idr"`
+	Reason                string     `json:"reason"`
+	Status                string     `json:"status"`
+	PaidAt                time.Time  `json:"paid_at"`
+	CreatedAt             time.Time  `json:"created_at"`
+	DoneAt                *time.Time `json:"done_at,omitempty"`
+	AdminID               string     `json:"admin_id,omitempty"`
+	Note                  string     `json:"note,omitempty"`
+	// What can be done with the money: a refund of this amount, or nothing now.
+	RefundableIDR    int64 `json:"refundable_idr"`
+	RefundInProgress bool  `json:"refund_in_progress"`
+}
+
+func renderReview(v *paymentv1.Review) reviewJSON {
+	out := reviewJSON{
+		ID: v.GetId(), PaymentID: v.GetPaymentId(), OrderReference: v.GetOrderReference(), AttemptID: v.GetAttemptId(),
+		Method: enumName(v.GetMethod(), "METHOD_"), Provider: enumName(v.GetProvider(), "PROVIDER_"),
+		ProviderTransactionID: v.GetProviderTransactionId(), AmountIDR: v.GetAmountIdr(),
+		Reason: enumName(v.GetReason(), "REVIEW_REASON_"), Status: enumName(v.GetStatus(), "REVIEW_STATUS_"),
+		PaidAt: v.GetPaidAt().AsTime(), CreatedAt: v.GetCreatedAt().AsTime(), AdminID: v.GetAdminId(), Note: v.GetNote(),
+		RefundableIDR: v.GetRefundableIdr(), RefundInProgress: v.GetRefundInProgress(),
+	}
+	if v.GetDoneAt() != nil {
+		out.DoneAt = new(v.GetDoneAt().AsTime())
+	}
+	return out
+}
+
 // adminPaymentJSON is a payment with what only an admin needs.
 type adminPaymentJSON struct {
 	paymentJSON
 	Attempts []adminAttemptJSON `json:"attempts"` // hides the field of paymentJSON
+	Refunds  []adminRefundJSON  `json:"refunds"`  // this too
+}
+
+type adminRefundJSON struct {
+	refundJSON
+	ReferenceID      string        `json:"reference_id"`
+	ProviderRefundID string        `json:"provider_refund_id,omitempty"`
+	ProviderCode     string        `json:"provider_code,omitempty"`
+	Decision         *decisionJSON `json:"decision,omitempty"`
+}
+
+type decisionJSON struct {
+	AdminID   string    `json:"admin_id"`
+	Status    string    `json:"status"`
+	Note      string    `json:"note"`
+	DecidedAt time.Time `json:"decided_at"`
 }
 
 type adminAttemptJSON struct {
@@ -233,16 +390,24 @@ type adminAttemptJSON struct {
 	ReferenceID           string     `json:"reference_id"`
 	ProviderTransactionID string     `json:"provider_transaction_id,omitempty"`
 	UnknownAt             *time.Time `json:"unknown_at,omitempty"`
+	RefundableIDR         int64      `json:"refundable_idr"`
 }
 
 func (a *api) renderAdmin(p *paymentv1.Payment) adminPaymentJSON {
-	out := adminPaymentJSON{paymentJSON: a.render(p)}
+	out := adminPaymentJSON{paymentJSON: a.render(p), Refunds: []adminRefundJSON{}}
 	for i, t := range p.GetAttempts() {
-		j := adminAttemptJSON{attemptJSON: out.paymentJSON.Attempts[i], ReferenceID: t.GetReferenceId(), ProviderTransactionID: t.GetProviderTransactionId()}
+		j := adminAttemptJSON{attemptJSON: out.paymentJSON.Attempts[i], ReferenceID: t.GetReferenceId(), ProviderTransactionID: t.GetProviderTransactionId(), RefundableIDR: t.GetRefundableIdr()}
 		if t.GetUnknownAt() != nil {
 			j.UnknownAt = new(t.GetUnknownAt().AsTime())
 		}
 		out.Attempts = append(out.Attempts, j)
+	}
+	for _, f := range p.GetRefunds() {
+		j := adminRefundJSON{refundJSON: renderRefund(f), ReferenceID: f.GetReferenceId(), ProviderRefundID: f.GetProviderRefundId(), ProviderCode: f.GetProviderCode()}
+		if d := f.GetDecision(); d != nil {
+			j.Decision = &decisionJSON{d.GetAdminId(), enumName(d.GetStatus(), "REFUND_STATUS_"), d.GetNote(), d.GetDecidedAt().AsTime()}
+		}
+		out.Refunds = append(out.Refunds, j)
 	}
 	return out
 }

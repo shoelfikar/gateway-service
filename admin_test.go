@@ -56,12 +56,12 @@ func TestLoginRequest(t *testing.T) {
 		`{"email":`:                                         {400, "invalid_request"},
 		`{"email":"` + strings.Repeat("a", 5000) + `"}`:     {400, "invalid_request"},
 	} {
-		if w := call(&payments{}, "POST", "/v1/admin/session", body, nil); w.Code != want.code || !strings.Contains(w.Body.String(), want.text) {
+		if w := call(t, &payments{}, "POST", "/v1/admin/session", body, nil); w.Code != want.code || !strings.Contains(w.Body.String(), want.text) {
 			t.Errorf("%.60s: got %d %s", body, w.Code, w.Body)
 		}
 	}
 	for token, want := range map[string]int{"session": 204, "none": 204, "Bearer broken": 503} {
-		if w := call(&payments{}, "DELETE", "/v1/admin/session", "", map[string]string{"Authorization": token}); w.Code != want {
+		if w := call(t, &payments{}, "DELETE", "/v1/admin/session", "", map[string]string{"Authorization": token}); w.Code != want {
 			t.Errorf("logout with %q: got %d", token, w.Code)
 		}
 	}
@@ -70,27 +70,27 @@ func TestLoginRequest(t *testing.T) {
 func TestAdminPayments(t *testing.T) {
 	session := map[string]string{"Authorization": "Bearer session"}
 	p := &payments{}
-	w := call(p, "GET", "/v1/admin/payments?status=paid&method=qris&provider=xendit&after=pay0", "", session)
+	w := call(t, p, "GET", "/v1/admin/payments?status=paid&method=qris&provider=xendit&after=pay0", "", session)
 	want := &paymentv1.AdminListPaymentsRequest{Status: paymentv1.PaymentStatus_PAYMENT_STATUS_PAID, Method: commonv1.Method_METHOD_QRIS, Provider: commonv1.Provider_PROVIDER_XENDIT, AfterId: "pay0"}
 	if w.Code != 200 || !proto.Equal(p.listed, want) {
 		t.Errorf("got %d, sent %v", w.Code, p.listed)
 	}
 	const payment = `{"id":"pay1","order_reference":"order-1","amount_idr":10000,"status":"open","checkout_url":"https://pay.example.com/token1","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z",` +
-		`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z","reference_id":"ref1"}]}`
+		`"attempts":[{"id":"att1","method":"qris","provider":"xendit","status":"not_created","not_created_reason":"rejected","created_at":"2026-12-28T01:00:00Z","expires_at":"2026-12-29T01:00:00Z","reference_id":"ref1","refundable_idr":0}],"refunds":[]}`
 	if got := strings.TrimSpace(w.Body.String()); got != `{"payments":[`+payment+`],"more":true}` {
 		t.Errorf("list: got %s", got)
 	}
-	if w := call(p, "GET", "/v1/admin/payments?status=expired", "", session); w.Body.String() != `{"payments":[],"more":false}`+"\n" {
+	if w := call(t, p, "GET", "/v1/admin/payments?status=expired", "", session); w.Body.String() != `{"payments":[],"more":false}`+"\n" {
 		t.Errorf("empty list: got %s", w.Body)
 	}
-	if w := call(p, "GET", "/v1/admin/payments/pay1", "", session); w.Code != 200 || strings.TrimSpace(w.Body.String()) != payment || p.adminGot != "pay1" {
+	if w := call(t, p, "GET", "/v1/admin/payments/pay1", "", session); w.Code != 200 || strings.TrimSpace(w.Body.String()) != payment || p.adminGot != "pay1" {
 		t.Errorf("detail: got %d %s", w.Code, w.Body)
 	}
-	if w := call(&payments{err: status.Error(codes.NotFound, "")}, "GET", "/v1/admin/payments/x", "", session); w.Code != 404 {
+	if w := call(t, &payments{err: status.Error(codes.NotFound, "")}, "GET", "/v1/admin/payments/x", "", session); w.Code != 404 {
 		t.Errorf("got %d", w.Code)
 	}
-	for _, q := range []string{"status=x", "status=unspecified", "method=cash", "provider=stripe"} {
-		if w := call(p, "GET", "/v1/admin/payments?"+q, "", session); w.Code != 400 {
+	for _, q := range []string{"status=x", "status=PAID", "status=unspecified", "method=cash", "provider=stripe"} {
+		if w := call(t, p, "GET", "/v1/admin/payments?"+q, "", session); w.Code != 400 {
 			t.Errorf("%s: got %d", q, w.Code)
 		}
 	}
@@ -98,12 +98,12 @@ func TestAdminPayments(t *testing.T) {
 	for _, path := range []string{"/v1/admin/payments", "/v1/admin/payments/pay1"} {
 		for _, token := range []string{"none", "Bearer good", "Bearer "} {
 			p := &payments{}
-			if w := call(p, "GET", path, "", map[string]string{"Authorization": token}); w.Code != 401 || p.listed != nil || p.adminGot != "" {
+			if w := call(t, p, "GET", path, "", map[string]string{"Authorization": token}); w.Code != 401 || p.listed != nil || p.adminGot != "" {
 				t.Errorf("%s with %q: got %d", path, token, w.Code)
 			}
 		}
 	}
-	if w := call(p, "GET", "/v1/payments/pay1", "", session); w.Code != 401 {
+	if w := call(t, p, "GET", "/v1/payments/pay1", "", session); w.Code != 401 {
 		t.Errorf("a session as API key: got %d", w.Code)
 	}
 }

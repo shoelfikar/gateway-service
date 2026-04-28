@@ -17,7 +17,7 @@ import (
 func TestGetCheckout(t *testing.T) {
 	noKey := map[string]string{"Authorization": ""}
 	p := &payments{}
-	w := call(p, "GET", "/v1/checkout/ABC234", "", noKey)
+	w := call(t, p, "GET", "/v1/checkout/ABC234", "", noKey)
 	// Whatever the time is, a customer must not see IDs or providers.
 	want := `{"state":"` + checkout(stored, time.Now()).State + `","order_reference":"order-1","amount_idr":10000,"expires_at":"2026-12-29T01:00:00Z"}` + "\n"
 	if w.Code != 200 || w.Body.String() != want || p.token != "ABC234" || w.Header().Get("Cache-Control") != "no-store" {
@@ -25,12 +25,12 @@ func TestGetCheckout(t *testing.T) {
 	}
 	for _, token := range []string{"abc", "%00", "A%2FB", "A1"} {
 		p := &payments{}
-		if w := call(p, "GET", "/v1/checkout/"+token, "", noKey); w.Code != 404 || p.token != "" {
+		if w := call(t, p, "GET", "/v1/checkout/"+token, "", noKey); w.Code != 404 || p.token != "" {
 			t.Errorf("%s: got %d, sent %q", token, w.Code, p.token)
 		}
 	}
 	for code, want := range map[codes.Code]int{codes.NotFound: 404, codes.Unavailable: 503} {
-		if w := call(&payments{err: status.Error(code, "")}, "GET", "/v1/checkout/ABC", "", noKey); w.Code != want {
+		if w := call(t, &payments{err: status.Error(code, "")}, "GET", "/v1/checkout/ABC", "", noKey); w.Code != want {
 			t.Errorf("%s: got %d", code, w.Code)
 		}
 	}
@@ -47,6 +47,7 @@ func TestCheckoutState(t *testing.T) {
 		pending    = paymentv1.AttemptStatus_ATTEMPT_STATUS_PENDING
 		paidA      = paymentv1.AttemptStatus_ATTEMPT_STATUS_PAID
 		failed     = paymentv1.AttemptStatus_ATTEMPT_STATUS_FAILED
+		expiredA   = paymentv1.AttemptStatus_ATTEMPT_STATUS_EXPIRED
 		notCreated = paymentv1.AttemptStatus_ATTEMPT_STATUS_NOT_CREATED
 	)
 	now := time.Now()
@@ -70,6 +71,9 @@ func TestCheckoutState(t *testing.T) {
 	usedWallet.ExpiresAt = timestamppb.New(now)
 	over := attempt(pending, "over")
 	over.ExpiresAt = timestamppb.New(now)
+	notSent, refused := attempt(notCreated, ""), attempt(notCreated, "")
+	notSent.NotCreatedReason = paymentv1.NotCreatedReason_NOT_CREATED_REASON_NOT_SENT
+	refused.NotCreatedReason = paymentv1.NotCreatedReason_NOT_CREATED_REASON_REJECTED
 	for name, c := range map[string]struct {
 		status   paymentv1.PaymentStatus
 		left     time.Duration
@@ -81,7 +85,16 @@ func TestCheckoutState(t *testing.T) {
 		"first request runs":          {open, time.Hour, []*paymentv1.Attempt{attempt(sending, "")}, statePreparing, ""},
 		"lost answer":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, "")}, statePreparing, ""},
 		"replacement":                 {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(pending, "b")}, stateReady, "b"},
-		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), attempt(notCreated, "")}, statePreparing, ""},
+		"replacement not sent":        {open, time.Hour, []*paymentv1.Attempt{attempt(unknown, ""), notSent}, statePreparing, ""},
+		"found without its code":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, statePreparing, ""},
+		"found, new one runs":         {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(sending, "")}, statePreparing, ""},
+		"found, new one not sent":     {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), notSent}, statePreparing, ""},
+		"found, new one has a code":   {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(pending, "b")}, stateReady, "b"},
+		"found, new one refused":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), refused}, stateUnavailable, ""},
+		"found, new one failed":       {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(failed, "b")}, stateUnavailable, ""},
+		"found, new one expired":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), attempt(expiredA, "b")}, stateUnavailable, ""},
+		"found, new code is over":     {open, time.Hour, []*paymentv1.Attempt{attempt(pending, ""), over}, stateUnavailable, ""},
+		"old code outlives a new one": {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(failed, "b")}, stateReady, "a"},
 		"replacement lost, old found": {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(unknown, "")}, stateReady, "a"},
 		"both found":                  {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), attempt(pending, "b")}, stateReady, "b"},
 		"virtual account":             {open, time.Hour, []*paymentv1.Attempt{va}, stateReady, "va"},
@@ -91,7 +104,6 @@ func TestCheckoutState(t *testing.T) {
 		"wallet":                      {open, 24 * time.Hour, []*paymentv1.Attempt{wallet}, stateReady, "wallet"},
 		"wallet after a QR code":      {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "a"), wallet}, stateReady, "wallet"},
 		"wallet link is over":         {open, 24 * time.Hour, []*paymentv1.Attempt{usedWallet}, stateUnavailable, ""},
-		"nothing to pay with":         {open, time.Hour, []*paymentv1.Attempt{attempt(pending, "")}, stateUnavailable, ""},
 		"wrong amount on an account":  {open, time.Hour, []*paymentv1.Attempt{va, attempt(paidA, "b")}, stateUnavailable, ""},
 		"failed":                      {open, time.Hour, []*paymentv1.Attempt{attempt(failed, "a")}, stateUnavailable, ""},
 		"code is over":                {open, time.Hour, []*paymentv1.Attempt{over}, stateUnavailable, ""},
@@ -125,7 +137,23 @@ func TestCheckoutState(t *testing.T) {
 	}
 }
 
-// OVO asks the customer on the phone, so there is nothing to show but the state.
+// A lock means nothing once the payment has ended or money has arrived.
+func TestCheckoutHidesLock(t *testing.T) {
+	now := time.Now()
+	for name, p := range map[string]*paymentv1.Payment{
+		"paid":         {Status: paymentv1.PaymentStatus_PAYMENT_STATUS_PAID},
+		"expired":      {Status: paymentv1.PaymentStatus_PAYMENT_STATUS_EXPIRED},
+		"wrong amount": {Status: paymentv1.PaymentStatus_PAYMENT_STATUS_OPEN, Attempts: []*paymentv1.Attempt{{Status: paymentv1.AttemptStatus_ATTEMPT_STATUS_PAID}}},
+	} {
+		p.ExpiresAt, p.LockedUntil = timestamppb.New(now.Add(time.Hour)), timestamppb.New(now.Add(time.Minute))
+		if got := checkout(p, now); !got.LockedUntil.IsZero() || !got.ServerTime.IsZero() {
+			t.Errorf("%s: got %+v", name, got)
+		}
+	}
+}
+
+// OVO asks the customer on the phone, so there is nothing to show but the state
+// and the lock.
 func TestOVOCheckout(t *testing.T) {
 	const (
 		sending = paymentv1.AttemptStatus_ATTEMPT_STATUS_SENDING
@@ -154,6 +182,9 @@ func TestOVOCheckout(t *testing.T) {
 		want := checkoutJSON{State: tt.state, Method: tt.method, ExpiresAt: now.Add(24 * time.Hour).UTC()}
 		if tt.endsWithTheMethod {
 			want.ExpiresAt = now.Add(tt.left).UTC()
+		}
+		if tt.lock > 0 {
+			want.LockedUntil, want.ServerTime = now.Add(tt.lock).UTC(), now.UTC()
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %+v, want %+v", name, got, want)

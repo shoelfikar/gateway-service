@@ -1,0 +1,1283 @@
+# The contract of the REST API and of the notifications to merchants. A change of
+# an endpoint, a field or an error code in the code also changes this file.
+openapi: 3.1.0
+info:
+  title: Payment Gateway API
+  version: "1"
+  description: |
+    Terima pembayaran QRIS, virtual account BCA, OVO, DANA, dan ShopeePay lewat satu API.
+
+    1. Buat pembayaran, lalu arahkan pelanggan ke `checkout_url`.
+    2. Tunggu notifikasi `payment.paid`, atau baca statusnya dengan `GET /v1/payments/{id}`.
+    3. Serahkan pesanan hanya setelah statusnya `paid`.
+
+    ## Mengulang permintaan
+
+    Jika jawaban tidak sampai atau kodenya 500 atau 503, kirim ulang permintaan yang sama persis dengan `Idempotency-Key` yang sama. Tidak ada pembayaran atau refund kedua yang dibuat. Jangan mengganti key-nya. Pesanan itu bisa sudah tercatat, dan key baru ditolak dengan `order_reference_used`.
+
+    Key disimpan 30 hari. Setelah itu, pesanan yang sama tetap ditolak. Refund tidak punya perlindungan itu, jadi jangan mengulang permintaan refund yang lebih tua dari 30 hari.
+
+    ## Hasil yang belum diketahui
+
+    Percobaan berstatus `unknown` bukan kegagalan. Jawaban provider tidak sampai, dan hasilnya sedang dicari. Jangan membuat pesanan baru karenanya.
+
+    ## Uang yang datang terlambat
+
+    Uang masih bisa datang setelah pembayaran `expired`. Statusnya lalu menjadi `paid`, dan notifikasinya tetap dikirim.
+
+    ## Perubahan
+
+    Field baru dan nilai `provider` baru bisa ditambahkan. Abaikan yang tidak Anda kenal.
+servers:
+  - url: /
+    description: Alamat API
+security:
+  - merchantKey: []
+tags:
+  - name: Pembayaran
+  - name: Refund
+  - name: Notifikasi
+    description: Permintaan yang kami kirim ke server Anda.
+  - name: "Admin: sesi"
+    x-displayName: Sesi
+    description: |
+      Endpoint di bawah `/v1/admin` dipakai dashboard. Ambil token dengan `POST /v1/admin/session`, lalu kirim sebagai bearer token. API key merchant tidak berlaku di sini, dan token admin tidak berlaku di API merchant.
+  - name: "Admin: pembayaran"
+    x-displayName: Pembayaran
+  - name: "Admin: tinjauan"
+    x-displayName: Tinjauan
+    description: Uang yang masuk tetapi tidak melunasi pembayaran.
+
+paths:
+  /v1/payments:
+    post:
+      operationId: createPayment
+      tags: [Pembayaran]
+      summary: Buat pembayaran
+      description: |
+        Untuk OVO, permintaan bayar langsung masuk ke ponsel pelanggan. Pastikan nomornya benar, karena percobaan lain ditolak sampai OVO menyatakan gagal atau kedaluwarsa, paling lama 17 menit. Jika provider baru menjawab setelah pelanggan bertindak, jawaban ini datang lebih dulu dengan percobaan `sending`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/CreateQRIS"
+                - $ref: "#/components/schemas/CreateVA"
+                - $ref: "#/components/schemas/CreateOVO"
+                - $ref: "#/components/schemas/CreateDANA"
+                - $ref: "#/components/schemas/CreateShopeePay"
+            examples:
+              qris:
+                summary: QRIS
+                value: {order_reference: INV-1001, amount_idr: 25000, method: qris}
+              va:
+                summary: Virtual account BCA
+                value: {order_reference: INV-1002, amount_idr: 150000, method: va}
+              ovo:
+                summary: OVO
+                value: {order_reference: INV-1003, amount_idr: 25000, method: ovo, customer_phone: "081234567890"}
+              dana:
+                summary: DANA
+                value: {order_reference: INV-1004, amount_idr: 25000, method: dana}
+              shopeepay:
+                summary: ShopeePay
+                value: {order_reference: INV-1005, amount_idr: 25000, method: shopeepay}
+      responses:
+        "201":
+          description: |
+            Pembayaran sudah dibuat. Arahkan pelanggan ke `checkout_url`.
+
+            Jika percobaannya berstatus `not_created`, provider menolaknya dan pelanggan tidak bisa membayar. Buat pembayaran lain dengan `order_reference` baru.
+          headers:
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+              examples:
+                open:
+                  summary: Menunggu pembayaran
+                  value:
+                    id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                    order_reference: INV-1001
+                    amount_idr: 25000
+                    status: open
+                    checkout_url: https://pay.example.com/pay/x7Qm2vT9
+                    created_at: "2026-12-30T02:00:31.253Z"
+                    expires_at: "2026-12-31T02:00:31.253Z"
+                    attempts:
+                      - id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                        method: qris
+                        provider: xendit
+                        status: pending
+                        created_at: "2026-12-30T02:00:31.253Z"
+                        expires_at: "2026-12-31T02:00:31.253Z"
+                    refunds: []
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: |
+            - `order_reference_used`: pesanan ini sudah punya pembayaran dari key lain. ID-nya ada di `payment_id`.
+            - `request_in_progress`: permintaan pertama dengan key ini masih diproses. Coba lagi setelah `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [order_reference_used, request_in_progress]}
+              examples:
+                order_reference_used:
+                  value: {error: {code: order_reference_used, message: this order already has a payment, payment_id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2}}
+        "422":
+          description: |
+            - `idempotency_key_reused`: key ini milik permintaan lain. Pakai key baru.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [idempotency_key_reused]}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ProvidersUnavailable"
+
+  /v1/payments/{id}:
+    get:
+      operationId: getPayment
+      tags: [Pembayaran]
+      summary: Baca pembayaran
+      description: Mengembalikan status terbaru, beserta semua percobaan dan refund-nya.
+      parameters:
+        - $ref: "#/components/parameters/PaymentID"
+      responses:
+        "200":
+          description: Pembayaran itu.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+              examples:
+                paid:
+                  summary: Lunas dengan satu refund
+                  value:
+                    id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                    order_reference: INV-1001
+                    amount_idr: 25000
+                    status: paid
+                    checkout_url: https://pay.example.com/pay/x7Qm2vT9
+                    created_at: "2026-12-30T02:00:31.253Z"
+                    expires_at: "2026-12-31T02:00:31.253Z"
+                    attempts:
+                      - id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                        method: qris
+                        provider: xendit
+                        status: paid
+                        created_at: "2026-12-30T02:00:31.253Z"
+                        expires_at: "2026-12-31T02:00:31.253Z"
+                    refunds:
+                      - id: 01a2c4b0-1c0e-7d02-a6f1-90e5b7c4d218
+                        attempt_id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                        amount_idr: 4000
+                        status: succeeded
+                        created_at: "2026-12-30T02:03:12.018Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/PaymentNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/payments/{id}/refunds:
+    post:
+      operationId: createRefund
+      tags: [Refund]
+      summary: Buat refund
+      description: |
+        Mengembalikan seluruh atau sebagian uang ke pelanggan. QRIS, DANA, dan ShopeePay mendukung refund. ShopeePay lewat Midtrans hanya bisa dikembalikan penuh. Virtual account dan OVO tidak.
+
+        Status pembayaran tetap `paid`. Status refund yang terbaru ada di `refunds` pada `GET /v1/payments/{id}`.
+
+        Permintaan yang ditolak tidak disimpan, jadi key yang sama boleh dipakai lagi.
+      parameters:
+        - $ref: "#/components/parameters/PaymentID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRefund"
+            examples:
+              partial:
+                summary: Sebagian
+                value: {amount_idr: 4000}
+      responses:
+        "201":
+          $ref: "#/components/responses/RefundCreated"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/PaymentNotFound"
+        "409":
+          $ref: "#/components/responses/RefundConflict"
+        "422":
+          $ref: "#/components/responses/RefundRefused"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ProvidersUnavailable"
+
+  /v1/admin/session:
+    post:
+      operationId: adminLogin
+      tags: ["Admin: sesi"]
+      summary: Login
+      description: Memberi token yang berlaku 12 jam. Admin dibuat lewat perintah di server, bukan lewat API.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminLogin"
+            examples:
+              login:
+                value: {email: admin@example.com, password: password-anda}
+      responses:
+        "201":
+          description: Sesi sudah dibuat. Kirim `token` sebagai bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSession"
+              examples:
+                session:
+                  value: {token: token-sesi-anda, expires_at: "2026-12-30T14:00:31.253Z"}
+        "400":
+          $ref: "#/components/responses/InvalidLogin"
+        "401":
+          description: |
+            - `bad_login`: email atau password salah. Jawabannya tidak menyebut yang mana.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [bad_login]}
+        "503":
+          $ref: "#/components/responses/Unavailable"
+    delete:
+      operationId: adminLogout
+      tags: ["Admin: sesi"]
+      summary: Logout
+      description: Mengakhiri sesi token ini.
+      security:
+        - adminSession: []
+      responses:
+        "204":
+          description: Token ini tidak berlaku lagi. Token yang salah atau sudah berakhir juga dijawab begini.
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/admin/payments:
+    get:
+      operationId: adminListPayments
+      tags: ["Admin: pembayaran"]
+      summary: Daftar pembayaran
+      description: Paling banyak 50 pembayaran dari semua merchant, mulai dari yang terbaru.
+      security:
+        - adminSession: []
+      parameters:
+        - name: status
+          in: query
+          allowEmptyValue: true
+          schema: {$ref: "#/components/schemas/PaymentStatus"}
+        - name: method
+          in: query
+          description: Jika dipakai bersama `provider`, satu percobaan harus cocok dengan keduanya.
+          allowEmptyValue: true
+          schema: {$ref: "#/components/schemas/Method"}
+        - name: provider
+          in: query
+          allowEmptyValue: true
+          schema: {$ref: "#/components/schemas/Provider"}
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: Satu halaman pembayaran.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [payments, more]
+                properties:
+                  payments:
+                    type: array
+                    items: {$ref: "#/components/schemas/AdminPayment"}
+                  more: {$ref: "#/components/schemas/More"}
+              examples:
+                page:
+                  value:
+                    payments:
+                      - id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                        order_reference: INV-1001
+                        amount_idr: 25000
+                        status: paid
+                        checkout_url: https://pay.example.com/pay/x7Qm2vT9
+                        created_at: "2026-12-30T02:00:31.253Z"
+                        expires_at: "2026-12-31T02:00:31.253Z"
+                        attempts:
+                          - id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                            method: qris
+                            provider: xendit
+                            status: paid
+                            created_at: "2026-12-30T02:00:31.253Z"
+                            expires_at: "2026-12-31T02:00:31.253Z"
+                            reference_id: K7RZ2MWQ4XN5T8VB3JHD6PYLCA
+                            provider_transaction_id: pr-5f1c2a7e
+                            refundable_idr: 21000
+                        refunds:
+                          - id: 01a2c4b0-1c0e-7d02-a6f1-90e5b7c4d218
+                            attempt_id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                            amount_idr: 4000
+                            status: succeeded
+                            created_at: "2026-12-30T02:03:12.018Z"
+                            reference_id: Q2VN6TXB9KDR4WHM7ZPJ3YLCFA
+                            provider_refund_id: rfd-1b7c0e44
+                    more: false
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: |
+            - `not_found`: `after` bukan ID yang sah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [not_found]}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/admin/payments/{id}:
+    get:
+      operationId: adminGetPayment
+      tags: ["Admin: pembayaran"]
+      summary: Detail pembayaran
+      description: Isinya sama dengan `GET /v1/payments/{id}`, ditambah data yang hanya untuk admin.
+      security:
+        - adminSession: []
+      parameters:
+        - $ref: "#/components/parameters/PaymentID"
+      responses:
+        "200":
+          description: Pembayaran itu.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminPayment"
+              examples:
+                needs_review:
+                  summary: Refund menunggu keputusan
+                  value:
+                    id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                    order_reference: INV-1001
+                    amount_idr: 25000
+                    status: paid
+                    checkout_url: https://pay.example.com/pay/x7Qm2vT9
+                    created_at: "2026-12-30T02:00:31.253Z"
+                    expires_at: "2026-12-31T02:00:31.253Z"
+                    attempts:
+                      - id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                        method: qris
+                        provider: xendit
+                        status: paid
+                        created_at: "2026-12-30T02:00:31.253Z"
+                        expires_at: "2026-12-31T02:00:31.253Z"
+                        reference_id: K7RZ2MWQ4XN5T8VB3JHD6PYLCA
+                        provider_transaction_id: pr-5f1c2a7e
+                        refundable_idr: 21000
+                    refunds:
+                      - id: 01a2c4b0-1c0e-7d02-a6f1-90e5b7c4d218
+                        attempt_id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                        amount_idr: 4000
+                        status: needs_review
+                        created_at: "2026-12-30T02:03:12.018Z"
+                        reference_id: Q2VN6TXB9KDR4WHM7ZPJ3YLCFA
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          $ref: "#/components/responses/AdminPaymentNotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/admin/payments/{id}/refunds:
+    post:
+      operationId: adminCreateRefund
+      tags: ["Admin: pembayaran"]
+      summary: Buat refund
+      description: |
+        Aturannya sama dengan refund dari merchant, tetapi berlaku untuk pembayaran merchant mana pun. Key tiap admin terpisah dari key admin lain dan key merchant.
+
+        Untuk mengembalikan uang dari sebuah tinjauan, isi `attempt_id` dengan nilai dari tinjauan itu.
+      security:
+        - adminSession: []
+      parameters:
+        - $ref: "#/components/parameters/PaymentID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRefund"
+            examples:
+              attempt:
+                summary: Dari satu percobaan
+                value: {amount_idr: 4000, attempt_id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311}
+      responses:
+        "201":
+          $ref: "#/components/responses/RefundCreated"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          $ref: "#/components/responses/AdminPaymentNotFound"
+        "409":
+          $ref: "#/components/responses/RefundConflict"
+        "422":
+          $ref: "#/components/responses/RefundRefused"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ProvidersUnavailable"
+
+  /v1/admin/payments/{id}/refunds/{refund}/decision:
+    post:
+      operationId: adminDecideRefund
+      tags: ["Admin: pembayaran"]
+      summary: Putuskan refund
+      description: |
+        Mengakhiri refund berstatus `needs_review`. Refund mendapat status itu jika provider tidak mengenalnya setelah 24 jam.
+
+        Cari `reference_id` refund itu di dashboard provider sebelum memutuskan. **Keputusan tidak memindahkan uang.** Setelah `failed`, jumlahnya bisa dikembalikan lagi, jadi pelanggan menerima uang dua kali jika keputusannya salah.
+
+        Permintaan ini tidak memakai `Idempotency-Key`. Jika diulang setelah berhasil, jawabannya 409.
+      security:
+        - adminSession: []
+      parameters:
+        - $ref: "#/components/parameters/PaymentID"
+        - name: refund
+          in: path
+          required: true
+          description: ID refund.
+          schema: {type: string}
+          example: 01a2c4b0-1c0e-7d02-a6f1-90e5b7c4d218
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecideRefund"
+            examples:
+              failed:
+                summary: Uangnya tidak kembali
+                value: {status: failed, note: Tidak ada di dashboard Xendit.}
+      responses:
+        "200":
+          description: Pembayaran itu dengan keputusannya.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminPayment"
+              examples:
+                decided:
+                  value:
+                    id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                    order_reference: INV-1001
+                    amount_idr: 25000
+                    status: paid
+                    checkout_url: https://pay.example.com/pay/x7Qm2vT9
+                    created_at: "2026-12-30T02:00:31.253Z"
+                    expires_at: "2026-12-31T02:00:31.253Z"
+                    attempts:
+                      - id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                        method: qris
+                        provider: xendit
+                        status: paid
+                        created_at: "2026-12-30T02:00:31.253Z"
+                        expires_at: "2026-12-31T02:00:31.253Z"
+                        reference_id: K7RZ2MWQ4XN5T8VB3JHD6PYLCA
+                        provider_transaction_id: pr-5f1c2a7e
+                        refundable_idr: 25000
+                    refunds:
+                      - id: 01a2c4b0-1c0e-7d02-a6f1-90e5b7c4d218
+                        attempt_id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                        amount_idr: 4000
+                        status: failed
+                        created_at: "2026-12-30T02:03:12.018Z"
+                        reference_id: Q2VN6TXB9KDR4WHM7ZPJ3YLCFA
+                        decision:
+                          admin_id: 01a2b9d4-0f3c-7e51-b2a8-6c4d1e7f9a02
+                          status: failed
+                          note: Tidak ada di dashboard Xendit.
+                          decided_at: "2026-12-31T03:15:00.402Z"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: |
+            - `not_found`: tidak ada pembayaran dengan ID ini, atau refund itu bukan miliknya.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [not_found]}
+        "409":
+          description: |
+            - `refund_not_in_review`: refund ini tidak menunggu keputusan. Baca lagi pembayarannya.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [refund_not_in_review]}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/admin/reviews:
+    get:
+      operationId: adminListReviews
+      tags: ["Admin: tinjauan"]
+      summary: Daftar tinjauan
+      description: Paling banyak 50 tinjauan, mulai dari yang terbaru.
+      security:
+        - adminSession: []
+      parameters:
+        - name: status
+          in: query
+          allowEmptyValue: true
+          schema: {$ref: "#/components/schemas/ReviewStatus"}
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: Satu halaman tinjauan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reviews, more]
+                properties:
+                  reviews:
+                    type: array
+                    items: {$ref: "#/components/schemas/Review"}
+                  more: {$ref: "#/components/schemas/More"}
+              examples:
+                page:
+                  value:
+                    reviews:
+                      - id: 01a2c4b7-9a11-7c3e-8d20-4b6e2f8a1c55
+                        payment_id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                        order_reference: INV-1001
+                        attempt_id: 01a2c4ae-02d7-7f41-9b36-7e1a5c0d8f24
+                        method: va
+                        provider: xendit
+                        provider_transaction_id: pr-8d3b6e90
+                        amount_idr: 25000
+                        reason: extra_payment
+                        status: open
+                        paid_at: "2026-12-30T02:10:04Z"
+                        created_at: "2026-12-30T02:10:05.117Z"
+                        refundable_idr: 0
+                        refund_in_progress: false
+                    more: false
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: |
+            - `not_found`: `after` bukan ID yang sah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [not_found]}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/admin/reviews/{id}/done:
+    post:
+      operationId: adminCloseReview
+      tags: ["Admin: tinjauan"]
+      summary: Tandai tinjauan selesai
+      description: |
+        Untuk uang yang sudah Anda tangani di luar sistem. **Permintaan ini tidak memindahkan uang**, dan setelahnya uang itu tidak bisa di-refund lagi dari sini.
+
+        Tinjauan selesai sendiri jika semua uangnya sudah di-refund. Permintaan ini tidak memakai `Idempotency-Key`. Jika diulang setelah berhasil, jawabannya 409.
+      security:
+        - adminSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: ID tinjauan.
+          schema: {type: string}
+          example: 01a2c4b7-9a11-7c3e-8d20-4b6e2f8a1c55
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloseReview"
+            examples:
+              done:
+                value: {note: Dikembalikan lewat transfer bank.}
+      responses:
+        "200":
+          description: Tinjauan itu, sudah selesai.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Review"
+              examples:
+                done:
+                  value:
+                    id: 01a2c4b7-9a11-7c3e-8d20-4b6e2f8a1c55
+                    payment_id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                    order_reference: INV-1001
+                    attempt_id: 01a2c4ae-02d7-7f41-9b36-7e1a5c0d8f24
+                    method: va
+                    provider: xendit
+                    provider_transaction_id: pr-8d3b6e90
+                    amount_idr: 25000
+                    reason: extra_payment
+                    status: done
+                    paid_at: "2026-12-30T02:10:04Z"
+                    created_at: "2026-12-30T02:10:05.117Z"
+                    done_at: "2026-12-30T04:20:11.530Z"
+                    admin_id: 01a2b9d4-0f3c-7e51-b2a8-6c4d1e7f9a02
+                    note: Dikembalikan lewat transfer bank.
+                    refundable_idr: 0
+                    refund_in_progress: false
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: |
+            - `not_found`: tidak ada tinjauan dengan ID ini.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [not_found]}
+        "409":
+          description: |
+            - `review_done`: tinjauan ini sudah selesai. Muat lagi daftarnya.
+            - `refund_in_progress`: refund untuk uang ini belum selesai. Coba lagi setelah `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [review_done, refund_in_progress]}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+webhooks:
+  payment.paid:
+    post:
+      operationId: paymentPaid
+      tags: [Notifikasi]
+      summary: Pembayaran lunas
+      description: |
+        Dikirim ke alamat Anda saat pembayaran lunas, termasuk jika uangnya datang setelah pembayaran `expired`. Format dan tanda tangannya mengikuti [Standard Webhooks](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md), yang punya pustaka untuk banyak bahasa.
+
+        1. **Periksa tanda tangan** pada byte yang diterima, sebelum JSON dibaca. Nilainya HMAC-SHA256 dari `<webhook-id>.<webhook-timestamp>.<isi>`. Kuncinya hasil decode base64 dari bagian secret setelah `whsec_`.
+        2. **Tolak `webhook-timestamp` yang lebih dari 5 menit**, supaya kiriman lama tidak bisa dipakai ulang.
+        3. **Simpan `webhook-id`** dalam transaksi yang sama dengan perubahan pesanan. Notifikasi yang sama bisa datang lebih dari sekali.
+        4. **Jawab 2xx dalam 15 detik.** Jawaban lain, termasuk pengalihan, dihitung gagal.
+
+        Kiriman yang gagal diulang sembilan kali selama sekitar tiga hari. `Retry-After` dalam detik diikuti, paling lama satu hari.
+      security: []
+      parameters:
+        - name: webhook-id
+          in: header
+          required: true
+          description: ID event. Nilainya sama pada kiriman ulang.
+          schema: {type: string}
+          example: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2.paid
+        - name: webhook-timestamp
+          in: header
+          required: true
+          description: Waktu pengiriman dalam detik Unix. Nilainya berubah pada kiriman ulang.
+          schema: {type: string, pattern: "^[0-9]+$"}
+          example: "1798596034"
+        - name: webhook-signature
+          in: header
+          required: true
+          description: "`v1,` diikuti tanda tangan dalam base64."
+          schema: {type: string, pattern: "^v1,"}
+          example: v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentPaid"
+            examples:
+              paid:
+                value:
+                  type: payment.paid
+                  timestamp: "2026-12-30T02:00:34.412Z"
+                  data:
+                    payment_id: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+                    order_reference: INV-1001
+                    amount_idr: 25000
+      responses:
+        "2XX":
+          description: Notifikasi diterima dan tidak dikirim lagi.
+
+components:
+  securitySchemes:
+    merchantKey:
+      type: http
+      scheme: bearer
+      description: API key merchant.
+    adminSession:
+      type: http
+      scheme: bearer
+      description: Token dari `POST /v1/admin/session`.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Buat satu key acak untuk tiap pembayaran atau refund, misalnya UUID, dan pakai lagi hanya untuk mengulang permintaan yang sama. Disimpan 30 hari.
+      schema: {type: string, minLength: 1, maxLength: 255, pattern: "^[ -~]+$"}
+      example: 3f0c1c52-6a3e-4b7e-9f0e-5d1f6f0f8a11
+    PaymentID:
+      name: id
+      in: path
+      required: true
+      description: ID pembayaran.
+      schema: {type: string}
+      example: 01a2c4ad-73b2-7aeb-9e9f-cdebd8d707c2
+    After:
+      name: after
+      in: query
+      description: ID terakhir di halaman sebelumnya. Kosongkan untuk halaman pertama.
+      allowEmptyValue: true
+      schema: {type: string, format: uuid}
+
+  headers:
+    IdempotentReplayed:
+      description: Ada dan berisi `true` jika ini jawaban yang disimpan dari permintaan pertama. Statusnya bisa sudah berubah, jadi baca yang terbaru dengan `GET /v1/payments/{id}`.
+      schema: {type: string, const: "true"}
+    RetryAfter:
+      description: Detik sebelum mencoba lagi. Hanya ada jika mengulang ada gunanya.
+      schema: {type: integer}
+
+  responses:
+    InvalidRequest:
+      description: |
+        - `invalid_request`: header, parameter, atau isi permintaan salah. Field yang tidak dikenal dan isi di atas 64 KB juga ditolak. Penjelasannya ada di `message`.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [invalid_request]}
+    Unauthorized:
+      description: |
+        - `unauthorized`: API key tidak ada, salah, atau sudah dicabut.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [unauthorized]}
+    RefundCreated:
+      description: |
+        Refund sudah disimpan. Hasilnya bisa belum diketahui, jadi periksa `status`.
+      headers:
+        Idempotent-Replayed:
+          $ref: "#/components/headers/IdempotentReplayed"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Refund"
+          examples:
+            pending:
+              summary: Sedang diproses provider
+              value:
+                id: 01a2c4b0-1c0e-7d02-a6f1-90e5b7c4d218
+                attempt_id: 01a2c4ad-73b2-7b10-8c55-2f7d0a9be311
+                amount_idr: 4000
+                status: pending
+                created_at: "2026-12-30T02:03:12.018Z"
+    RefundConflict:
+      description: |
+        - `request_in_progress`: permintaan pertama dengan key ini masih diproses. Coba lagi setelah `Retry-After`.
+        - `refund_in_progress`: refund lain untuk uang ini belum selesai. Coba lagi setelah `Retry-After`.
+        - `refund_not_ready`: pembayaran baru saja lunas dan provider belum siap. Coba lagi setelah `Retry-After`.
+        - `handled_outside`: admin sudah mengembalikan uang ini di luar sistem. Jangan mencoba lagi.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [request_in_progress, refund_in_progress, refund_not_ready, handled_outside]}
+    RefundRefused:
+      description: |
+        - `idempotency_key_reused`: key ini milik permintaan lain. Pakai key baru.
+        - `not_refundable`: tidak ada percobaan yang lunas, atau metodenya tidak mendukung refund.
+        - `attempt_id_required`: beberapa percobaan lunas. Pilih salah satu dengan `attempt_id`.
+        - `refund_too_large`: jumlahnya melebihi sisa yang bisa dikembalikan.
+        - `full_refund_only`: provider hanya mengembalikan seluruh jumlahnya. Ini berlaku untuk ShopeePay lewat Midtrans.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [idempotency_key_reused, not_refundable, attempt_id_required, refund_too_large, full_refund_only]}
+    InvalidLogin:
+      description: |
+        - `invalid_request`: isinya bukan JSON dengan `email` dan `password`, atau lebih dari 4 KB.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [invalid_request]}
+    AdminUnauthorized:
+      description: |
+        - `unauthorized`: token tidak ada, salah, atau sesinya sudah berakhir. Login lagi.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [unauthorized]}
+    AdminPaymentNotFound:
+      description: |
+        - `not_found`: tidak ada pembayaran dengan ID ini.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [not_found]}
+    PaymentNotFound:
+      description: |
+        - `not_found`: tidak ada pembayaran dengan ID ini. Pembayaran merchant lain juga dijawab begini.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [not_found]}
+    InternalError:
+      description: |
+        - `internal_error`: kesalahan di sistem kami. Hasilnya bisa belum diketahui. Jika permintaannya memakai `Idempotency-Key`, ulangi dengan key yang sama.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [internal_error]}
+    Unavailable:
+      description: |
+        - `unavailable`: sistem kami sedang tidak bisa menjawab. Coba lagi nanti.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [unavailable]}
+    ProvidersUnavailable:
+      description: |
+        Ulangi permintaan yang sama dengan `Idempotency-Key` yang sama.
+
+        - `providers_unavailable`: provider pembayaran tidak bisa dihubungi, dan tidak ada transaksi atau refund yang dibuat di sana.
+        - `unavailable`: sistem kami sedang tidak bisa menjawab. Hasilnya bisa belum diketahui.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - properties:
+                  error:
+                    properties:
+                      code: {enum: [providers_unavailable, unavailable]}
+
+  schemas:
+    OrderReference:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: '^[^\x00-\x1F\x7F-\x9F]+$'
+      description: Nomor pesanan Anda. Satu pesanan hanya punya satu pembayaran.
+    CreateQRIS:
+      title: QRIS
+      type: object
+      required: [order_reference, amount_idr, method]
+      additionalProperties: false
+      properties:
+        order_reference: {$ref: "#/components/schemas/OrderReference"}
+        amount_idr: {type: integer, format: int64, minimum: 1, maximum: 10000000, description: "Rupiah, ditulis tanpa desimal."}
+        method: {type: string, const: qris}
+    CreateVA:
+      title: Virtual account BCA
+      type: object
+      required: [order_reference, amount_idr, method]
+      additionalProperties: false
+      properties:
+        order_reference: {$ref: "#/components/schemas/OrderReference"}
+        amount_idr: {type: integer, format: int64, minimum: 10000, maximum: 50000000, description: "Rupiah, ditulis tanpa desimal."}
+        method: {type: string, const: va}
+    CreateOVO:
+      title: OVO
+      type: object
+      required: [order_reference, amount_idr, method, customer_phone]
+      additionalProperties: false
+      properties:
+        order_reference: {$ref: "#/components/schemas/OrderReference"}
+        amount_idr: {type: integer, format: int64, minimum: 100, maximum: 20000000, description: "Rupiah, ditulis tanpa desimal."}
+        method: {type: string, const: ovo}
+        customer_phone:
+          type: string
+          pattern: '^(\+62|62|0)8[1-9][0-9]{7,10}$'
+          description: Nomor ponsel Indonesia yang terdaftar di OVO. Nomor ini diteruskan ke provider dan tidak disimpan.
+    CreateDANA:
+      title: DANA
+      type: object
+      required: [order_reference, amount_idr, method]
+      additionalProperties: false
+      properties:
+        order_reference: {$ref: "#/components/schemas/OrderReference"}
+        amount_idr: {type: integer, format: int64, minimum: 100, maximum: 20000000, description: "Rupiah, ditulis tanpa desimal."}
+        method: {type: string, const: dana}
+    CreateShopeePay:
+      title: ShopeePay
+      type: object
+      required: [order_reference, amount_idr, method]
+      additionalProperties: false
+      properties:
+        order_reference: {$ref: "#/components/schemas/OrderReference"}
+        amount_idr: {type: integer, format: int64, minimum: 1, maximum: 20000000, description: "Rupiah, ditulis tanpa desimal."}
+        method: {type: string, const: shopeepay}
+    CreateRefund:
+      type: object
+      required: [amount_idr]
+      additionalProperties: false
+      properties:
+        amount_idr:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Rupiah, ditulis tanpa desimal. Paling banyak sisa yang belum dikembalikan. Kirim seluruh jumlahnya untuk refund penuh.
+        attempt_id:
+          type: [string, "null"]
+          maxLength: 36
+          description: Percobaan yang uangnya dikembalikan. Hanya wajib jika beberapa percobaan lunas. `null` sama dengan tidak diisi.
+
+    Method: {type: string, enum: [qris, va, ovo, dana, shopeepay]}
+    Provider: {type: string, enum: [xendit, midtrans, doku]}
+    PaymentStatus:
+      type: string
+      enum: [open, paid, expired]
+      description: |
+        - `open`: menunggu pembayaran.
+        - `paid`: lunas.
+        - `expired`: batas waktu habis. Uang yang datang terlambat tetap mengubahnya menjadi `paid`.
+    Payment:
+      type: object
+      required: [id, order_reference, amount_idr, status, checkout_url, created_at, expires_at, attempts, refunds]
+      properties:
+        id: {type: string, format: uuid}
+        order_reference: {type: string, description: Nomor pesanan Anda.}
+        amount_idr: {type: integer, format: int64, description: Jumlah tagihan dalam rupiah.}
+        status: {$ref: "#/components/schemas/PaymentStatus"}
+        checkout_url: {type: string, format: uri, description: Halaman bayar untuk pelanggan. Siapa pun yang punya alamat ini bisa membukanya.}
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time, description: Batas waktu bayar.}
+        attempts:
+          type: array
+          description: Tiap permintaan ke provider. Biasanya satu.
+          items: {$ref: "#/components/schemas/Attempt"}
+        refunds:
+          type: array
+          items: {$ref: "#/components/schemas/Refund"}
+    Attempt:
+      type: object
+      required: [id, method, provider, status, created_at, expires_at]
+      properties:
+        id: {type: string, format: uuid}
+        method: {$ref: "#/components/schemas/Method"}
+        provider: {$ref: "#/components/schemas/Provider"}
+        status:
+          type: string
+          enum: [sending, unknown, pending, paid, failed, expired, not_created]
+          description: |
+            - `sending`: sedang dikirim ke provider. OVO lewat DOKU tetap `sending` sampai pelanggan bertindak, sekitar 70 detik jika tidak.
+            - `unknown`: jawaban provider tidak jelas dan sedang dicari. Ini bukan kegagalan.
+            - `pending`: menunggu pelanggan membayar.
+            - `paid`: uangnya diterima.
+            - `failed`: provider menyatakan gagal.
+            - `expired`: masa berlakunya habis.
+            - `not_created`: transaksinya tidak pernah dibuat. Alasannya ada di `not_created_reason`.
+        not_created_reason:
+          type: string
+          enum: [not_sent, rejected, not_found]
+          description: |
+            - `not_sent`: provider tidak bisa dihubungi.
+            - `rejected`: provider menolak permintaannya.
+            - `not_found`: jawabannya tidak jelas, dan provider ternyata tidak punya transaksinya.
+        created_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+    Refund:
+      type: object
+      required: [id, attempt_id, amount_idr, status, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        attempt_id: {type: string, format: uuid, description: Percobaan yang uangnya dikembalikan.}
+        amount_idr: {type: integer, format: int64}
+        status:
+          type: string
+          enum: [sending, unknown, pending, needs_review, succeeded, failed]
+          description: |
+            - `sending`, `pending`: sedang dikirim, atau sedang diproses provider.
+            - `unknown`: jawaban provider tidak jelas. Uangnya mungkin sudah kembali, jadi jangan mengembalikannya lewat cara lain.
+            - `needs_review`: hasilnya diputuskan admin.
+            - `succeeded`: uang sudah dikembalikan.
+            - `failed`: uang tidak dikembalikan. Refund baru boleh dibuat dengan key baru.
+        created_at: {type: string, format: date-time}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string, description: Nilai yang tetap. Pakai ini di program Anda.}
+            message: {type: string, description: Penjelasan dalam bahasa Inggris. Teksnya bisa berubah.}
+            payment_id: {type: string, format: uuid, description: Hanya ada pada `order_reference_used`.}
+    AdminLogin:
+      type: object
+      required: [email, password]
+      properties:
+        email: {type: string, pattern: '^[^\x00]*$'}
+        password: {type: string, format: password}
+    AdminSession:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token: {type: string, description: Hanya ditampilkan di sini. Simpan seperti password.}
+        expires_at: {type: string, format: date-time}
+    More: {type: boolean, description: "`true` jika ada halaman berikutnya. Kirim ID terakhir di `after`."}
+    Note:
+      type: string
+      minLength: 1
+      maxLength: 1000
+      pattern: '^[^\x00]*[^\s\x00][^\x00]*$'
+      description: Alasan Anda. Disimpan bersama ID admin dan waktunya.
+    DecideRefund:
+      type: object
+      required: [status, note]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [succeeded, failed]
+          description: |
+            - `succeeded`: uangnya sudah kembali ke pelanggan.
+            - `failed`: uangnya tidak kembali.
+        note: {$ref: "#/components/schemas/Note"}
+    CloseReview:
+      type: object
+      required: [note]
+      additionalProperties: false
+      properties:
+        note: {$ref: "#/components/schemas/Note"}
+    AdminPayment:
+      allOf:
+        - $ref: "#/components/schemas/Payment"
+        - type: object
+          properties:
+            attempts:
+              type: array
+              items: {$ref: "#/components/schemas/AdminAttempt"}
+            refunds:
+              type: array
+              items: {$ref: "#/components/schemas/AdminRefund"}
+    AdminAttempt:
+      allOf:
+        - $ref: "#/components/schemas/Attempt"
+        - type: object
+          required: [reference_id, refundable_idr]
+          properties:
+            reference_id: {type: string, description: ID kami di provider.}
+            provider_transaction_id: {type: string, description: ID dari provider. Tidak ada sampai provider memberikannya.}
+            unknown_at: {type: string, format: date-time, description: Waktu saat hasilnya mulai tidak diketahui.}
+            refundable_idr: {type: integer, format: int64, description: "Uang yang masih bisa dikembalikan. Isinya 0 jika metodenya tidak mendukung refund, atau jika admin sudah menangani uangnya di luar sistem."}
+    AdminRefund:
+      allOf:
+        - $ref: "#/components/schemas/Refund"
+        - type: object
+          required: [reference_id]
+          properties:
+            reference_id: {type: string, description: ID kami di provider. Pakai ini untuk mencari refund di dashboard provider.}
+            provider_refund_id: {type: string, description: ID dari provider. Tidak ada sampai provider memberikannya.}
+            provider_code: {type: string, description: "Kode penolakan, atau kode jawaban yang tidak jelas."}
+            decision:
+              type: object
+              description: Hanya ada jika admin memutuskan refund ini.
+              required: [admin_id, status, note, decided_at]
+              properties:
+                admin_id: {type: string, format: uuid}
+                status: {type: string, enum: [succeeded, failed]}
+                note: {type: string}
+                decided_at: {type: string, format: date-time}
+    ReviewStatus:
+      type: string
+      enum: [open, done]
+      description: |
+        - `open`: belum ditangani.
+        - `done`: semua uangnya sudah di-refund, atau admin menandainya selesai.
+    Review:
+      type: object
+      required: [id, payment_id, order_reference, attempt_id, method, provider, provider_transaction_id, amount_idr, reason, status, paid_at, created_at, refundable_idr, refund_in_progress]
+      properties:
+        id: {type: string, format: uuid}
+        payment_id: {type: string, format: uuid}
+        order_reference: {type: string}
+        attempt_id: {type: string, format: uuid, description: Percobaan yang menerima uangnya.}
+        method: {$ref: "#/components/schemas/Method"}
+        provider: {$ref: "#/components/schemas/Provider"}
+        provider_transaction_id: {type: string, description: "ID dari provider, atau `reference_id` percobaannya jika provider tidak memberi ID."}
+        amount_idr: {type: integer, format: int64, description: Uang yang masuk.}
+        reason:
+          type: string
+          enum: [extra_payment, wrong_amount]
+          description: |
+            - `extra_payment`: pembayarannya sudah lunas.
+            - `wrong_amount`: jumlahnya berbeda dari tagihan.
+        status: {$ref: "#/components/schemas/ReviewStatus"}
+        paid_at: {type: string, format: date-time, description: "Waktu bayar dari provider, atau waktu kami mengetahuinya jika provider tidak menyebutnya."}
+        created_at: {type: string, format: date-time}
+        done_at: {type: string, format: date-time, description: Hanya ada pada `done`.}
+        admin_id: {type: string, format: uuid, description: Hanya ada jika admin menandainya selesai.}
+        note: {type: string, description: Hanya ada jika admin menandainya selesai.}
+        refundable_idr: {type: integer, format: int64, description: "Uang yang masih bisa di-refund dari sini. Isinya 0 untuk metode tanpa refund dan untuk transaksi kedua dari percobaan yang sama. Kembalikan uang itu sendiri, lalu tandai selesai."}
+        refund_in_progress: {type: boolean, description: "Selama `true`, tinjauan tidak bisa ditandai selesai."}
+    PaymentPaid:
+      type: object
+      required: [type, timestamp, data]
+      properties:
+        type: {type: string, const: payment.paid}
+        timestamp: {type: string, format: date-time, description: Waktu pembayaran dinyatakan lunas.}
+        data:
+          type: object
+          required: [payment_id, order_reference, amount_idr]
+          properties:
+            payment_id: {type: string, format: uuid}
+            order_reference: {type: string}
+            amount_idr: {type: integer, format: int64}

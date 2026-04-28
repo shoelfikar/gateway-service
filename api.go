@@ -29,7 +29,11 @@ import (
 // for a provider and its database.
 const callTimeout = 35 * time.Second
 
-// methods are the ones a merchant can ask for, with their limits at Xendit.
+// methods are the ones a merchant can ask for, with their limits at Xendit. The
+// limits at Midtrans are the same or wider. Those at DOKU too, except that its
+// sandbox refuses exactly 20,000,000 for DANA and ShopeePay, and more than
+// 10,000,000 for OVO.
+// https://docs.midtrans.com/docs/is-there-a-minimum-and-maximum-transaction-value-that-i-can-charge-with-midtrans
 var methods = map[string]struct {
 	id       commonv1.Method
 	min, max int64
@@ -62,12 +66,18 @@ type sessions interface {
 func (a *api) routes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/payments", a.authenticated(a.merchantOf, a.createPayment))
 	mux.Handle("GET /v1/payments/{id}", a.authenticated(a.merchantOf, a.getPayment))
+	mux.Handle("POST /v1/payments/{id}/refunds", a.authenticated(a.merchantOf, a.createRefund))
 	mux.HandleFunc("GET /v1/checkout/{token}", a.getCheckout)
 
 	mux.HandleFunc("POST /v1/admin/session", a.startSession)
 	mux.HandleFunc("DELETE /v1/admin/session", a.endSession)
+	mux.Handle("GET /v1/admin/openapi.yaml", a.authenticated(a.admins.owner, a.adminOpenAPI))
 	mux.Handle("GET /v1/admin/payments", a.authenticated(a.admins.owner, a.adminListPayments))
 	mux.Handle("GET /v1/admin/payments/{id}", a.authenticated(a.admins.owner, a.adminGetPayment))
+	mux.Handle("POST /v1/admin/payments/{id}/refunds", a.authenticated(a.admins.owner, a.adminCreateRefund))
+	mux.Handle("POST /v1/admin/payments/{id}/refunds/{refund}/decision", a.authenticated(a.admins.owner, a.adminDecideRefund))
+	mux.Handle("GET /v1/admin/reviews", a.authenticated(a.admins.owner, a.adminListReviews))
+	mux.Handle("POST /v1/admin/reviews/{id}/done", a.authenticated(a.admins.owner, a.adminCloseReview))
 }
 
 func bearer(r *http.Request) string {
@@ -97,37 +107,49 @@ func (a *api) authenticated(ownerOf func(ctx context.Context, token string) (str
 	})
 }
 
-func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID string) {
-	bad := func(message string) { writeError(w, http.StatusBadRequest, "invalid_request", message) }
+// readIdempotent reads the Idempotency-Key and the JSON body into v. The hash
+// covers the request, so that a key cannot be used for two different ones. If it
+// is false, the answer has been written.
+func readIdempotent(w http.ResponseWriter, r *http.Request, v any, fields string) (key string, hash []byte, ok bool) {
+	bad := func(message string) (string, []byte, bool) {
+		writeError(w, http.StatusBadRequest, "invalid_request", message)
+		return "", nil, false
+	}
 	keys := r.Header.Values("Idempotency-Key")
 	if len(keys) != 1 || len(keys[0]) < 1 || len(keys[0]) > 255 || strings.ContainsFunc(keys[0], func(c rune) bool { return c < ' ' || c > '~' }) {
-		bad("send one Idempotency-Key header with 1 to 255 ASCII characters")
-		return
+		return bad("send one Idempotency-Key header with 1 to 255 ASCII characters")
 	}
 	// A client that sends its body slowly must not hold a connection for long.
 	conn := http.NewResponseController(w)
 	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
-		bad("the body is too large or incomplete")
-		return
+		return bad("the body is too large or incomplete")
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
+	d := json.NewDecoder(strings.NewReader(string(body)))
+	d.DisallowUnknownFields() // a misspelled field must not be ignored
+	if err := d.Decode(v); err != nil {
+		return bad("the body must be a JSON object with " + fields)
+	}
+	if _, err := d.Token(); !errors.Is(err, io.EOF) {
+		return bad("the body has more than one JSON value")
+	}
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s %s\n%s", r.Method, r.URL.Path, body))
+	return keys[0], sum[:], true
+}
+
+func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID string) {
+	bad := func(message string) { writeError(w, http.StatusBadRequest, "invalid_request", message) }
 	var in struct {
 		OrderReference string `json:"order_reference"`
 		AmountIDR      int64  `json:"amount_idr"`
 		Method         string `json:"method"`
 		CustomerPhone  string `json:"customer_phone"`
 	}
-	d := json.NewDecoder(strings.NewReader(string(body)))
-	d.DisallowUnknownFields() // a misspelled field must not be ignored
-	if err := d.Decode(&in); err != nil {
-		bad("the body must be a JSON object with order_reference, amount_idr as a whole number, method, and customer_phone for ovo")
-		return
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		bad("the body has more than one JSON value")
+	key, hash, ok := readIdempotent(w, r, &in, "order_reference, amount_idr as a whole number, method, and customer_phone for ovo")
+	if !ok {
 		return
 	}
 	method, known := methods[in.Method]
@@ -155,9 +177,8 @@ func (a *api) createPayment(w http.ResponseWriter, r *http.Request, merchantID s
 		phone = "+62" + m[1]
 	}
 
-	hash := sha256.Sum256(fmt.Appendf(nil, "%s %s\n%s", r.Method, r.URL.Path, body))
 	res, err := a.payments.CreatePayment(r.Context(), &paymentv1.CreatePaymentRequest{
-		MerchantId: merchantID, IdempotencyKey: keys[0], RequestHash: hash[:],
+		MerchantId: merchantID, IdempotencyKey: key, RequestHash: hash,
 		OrderReference: in.OrderReference, AmountIdr: in.AmountIDR, Method: method.id, CustomerPhone: phone,
 	})
 	if err != nil {
@@ -189,6 +210,7 @@ type paymentJSON struct {
 	CreatedAt      time.Time     `json:"created_at"`
 	ExpiresAt      time.Time     `json:"expires_at"`
 	Attempts       []attemptJSON `json:"attempts"`
+	Refunds        []refundJSON  `json:"refunds"`
 }
 
 type attemptJSON struct {
@@ -209,7 +231,7 @@ func enumName(enum fmt.Stringer, prefix string) string {
 func (a *api) render(p *paymentv1.Payment) paymentJSON {
 	out := paymentJSON{
 		ID: p.GetId(), OrderReference: p.GetOrderReference(), AmountIDR: p.GetAmountIdr(), Status: enumName(p.GetStatus(), "PAYMENT_STATUS_"),
-		CheckoutURL: a.checkoutURL + p.GetCheckoutToken(), CreatedAt: p.GetCreatedAt().AsTime(), ExpiresAt: p.GetExpiresAt().AsTime(),
+		CheckoutURL: a.checkoutURL + p.GetCheckoutToken(), CreatedAt: p.GetCreatedAt().AsTime(), ExpiresAt: p.GetExpiresAt().AsTime(), Refunds: []refundJSON{},
 	}
 	for _, t := range p.GetAttempts() {
 		j := attemptJSON{
@@ -220,6 +242,9 @@ func (a *api) render(p *paymentv1.Payment) paymentJSON {
 			j.NotCreatedReason = enumName(t.GetNotCreatedReason(), "NOT_CREATED_REASON_")
 		}
 		out.Attempts = append(out.Attempts, j)
+	}
+	for _, f := range p.GetRefunds() {
+		out.Refunds = append(out.Refunds, renderRefund(f))
 	}
 	return out
 }
@@ -245,6 +270,35 @@ func writeCallError(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		case paymentv1.ErrorReason_ERROR_REASON_PROVIDERS_UNAVAILABLE.String():
 			writeError(w, http.StatusServiceUnavailable, "providers_unavailable", "no payment provider is available, repeat the request with the same Idempotency-Key")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_NOT_REFUNDABLE.String():
+			writeError(w, http.StatusUnprocessableEntity, "not_refundable", "there is no paid attempt that can be refunded, and va and ovo have no refunds")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_ATTEMPT_ID_REQUIRED.String():
+			writeError(w, http.StatusUnprocessableEntity, "attempt_id_required", "several attempts of this payment are paid, choose one with attempt_id")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REFUND_TOO_LARGE.String():
+			writeError(w, http.StatusUnprocessableEntity, "refund_too_large", "at most "+info.GetMetadata()["refundable_idr"]+" can still be refunded")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_FULL_REFUND_ONLY.String():
+			writeError(w, http.StatusUnprocessableEntity, "full_refund_only", "the provider only refunds the whole amount of "+info.GetMetadata()["refundable_idr"])
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS.String():
+			w.Header().Set("Retry-After", "5")
+			writeError(w, http.StatusConflict, "refund_in_progress", "another refund of this payment is not finished")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_READY.String():
+			w.Header().Set("Retry-After", "5")
+			writeError(w, http.StatusConflict, "refund_not_ready", "the provider cannot refund this payment yet")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_IN_REVIEW.String():
+			writeError(w, http.StatusConflict, "refund_not_in_review", "this refund does not wait for a decision, load the payment again")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_HANDLED_OUTSIDE.String():
+			writeError(w, http.StatusConflict, "handled_outside", "an admin already handled this money outside the system")
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REVIEW_DONE.String():
+			writeError(w, http.StatusConflict, "review_done", "this review is done already, load the list again")
 			return
 		}
 	}

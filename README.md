@@ -1,107 +1,87 @@
 # gateway-service
 
-REST publik untuk merchant, halaman bayar, dan dashboard. Service ini juga menangani login, API key, dan rate limit.
+The public REST API of the Payment Orchestration Gateway. Merchants use it with an API key, admins use it with a login, and the payment page reads its data from it. To run the whole system, start at [payment-platform](https://github.com/shoelfikar/payment-platform).
 
-Repository ini adalah bagian dari Payment Orchestration Gateway dan dipasang sebagai submodule di [payment-platform](https://github.com/shoelfikar/payment-platform), yang memuat cara menjalankan seluruh sistem.
+[openapi.yaml](openapi.yaml) is the contract for the merchant API, the notifications, and the admin API. It lists every field, status, limit, and error code, with descriptions in Indonesian. The tests fail if a route, an error code, or an answer of the code differs from it.
 
-> Service ini sedang dibangun. Yang sudah ada adalah API pembayaran dan data halaman bayar untuk QRIS, virtual account BCA, OVO, DANA, dan ShopeePay, serta login dan daftar pembayaran untuk dashboard. Rate limit belum ada, termasuk untuk login.
-
-## API
-
-Tiap permintaan ke `/v1/payments` memakai API key di header `Authorization: Bearer <key>`. Key dibuat dan dicabut lewat perintah di bawah. Key hanya ditampilkan satu kali, dan database hanya menyimpan hash-nya.
-
-```bash
-gateway-service api-key create <ID merchant>
-gateway-service api-key revoke <ID key>
-```
-
-### Membuat pembayaran
+## Create a payment
 
 ```bash
 curl -i http://127.0.0.1:18080/v1/payments \
-  -H "Authorization: Bearer $API_KEY" \
-  -H "Idempotency-Key: $(uuidgen)" \
-  -d '{"order_reference":"order-1","amount_idr":10000,"method":"qris"}'
+	-H "Authorization: Bearer $API_KEY" \
+	-H "Idempotency-Key: $(uuidgen)" \
+	-d '{"order_reference":"order-1","amount_idr":10000,"method":"qris"}'
 ```
 
-| Field | Aturan |
-|---|---|
-| `order_reference` | 1 sampai 100 karakter. Satu pesanan hanya punya satu pembayaran |
-| `amount_idr` | Bilangan bulat rupiah. 1 sampai 10.000.000 untuk `qris`, 10.000 sampai 50.000.000 untuk `va`, 100 sampai 20.000.000 untuk `ovo` dan `dana`, dan 1 sampai 20.000.000 untuk `shopeepay` |
-| `method` | `qris`, `va` untuk virtual account BCA, `ovo`, `dana`, atau `shopeepay` |
-| `customer_phone` | Wajib untuk `ovo`, dan ditolak untuk metode lain. Nomor ponsel Indonesia yang terdaftar di OVO, misalnya `081234567890`. Nomor ini diteruskan ke provider dan tidak disimpan |
+Send the customer to the `checkout_url` in the answer. Read the latest status with `GET /v1/payments/{id}`.
 
-Untuk OVO, pastikan nomornya benar sebelum mengirim. Permintaan bayar langsung masuk ke ponsel itu, dan percobaan lain ditolak sampai OVO menyatakan gagal atau kedaluwarsa, paling lama 17 menit.
-
-Jawaban 201 memuat ID pembayaran, `checkout_url`, dan daftar percobaan. Arahkan pelanggan ke `checkout_url`.
-
-`GET /v1/payments/{id}` mengembalikan bentuk yang sama dengan status terbaru.
-
-### `Idempotency-Key`
-
-Header ini wajib, dengan 1 sampai 255 karakter ASCII. Jika jawaban tidak sampai, kirim ulang permintaan yang sama persis dengan key yang sama.
-
-| Keadaan | Jawaban |
-|---|---|
-| Permintaan pertama sudah selesai | Jawaban pertama, dengan header `Idempotent-Replayed: true` |
-| Permintaan pertama masih diproses | 409 `request_in_progress` dengan `Retry-After` |
-| Key dipakai untuk isi yang berbeda | 422 `idempotency_key_reused` |
-| Pesanan sudah punya pembayaran dari key lain | 409 `order_reference_used` dengan `payment_id` |
-| Tidak ada provider yang tersedia | 503 `providers_unavailable`. Kirim ulang dengan key yang sama |
-
-Key disimpan 30 hari. Setelah itu, `order_reference` yang sama tetap ditolak, sehingga tidak ada pembayaran kedua.
-
-### Status
-
-| Status | Arti |
-|---|---|
-| `open` | Menunggu pembayaran |
-| `paid` | Lunas |
-| `expired` | Batas waktu habis. Uang yang datang terlambat tetap mengubahnya menjadi `paid` |
-
-Percobaan berstatus `unknown` berarti jawaban provider tidak jelas. Itu bukan kegagalan, jadi jangan membuat pesanan baru karenanya.
-
-### Data halaman bayar
-
-`GET /v1/checkout/{token}` dipakai oleh halaman bayar di `payment-dashboard`, tanpa API key. Token acak di alamatnya adalah satu-satunya bukti akses, jadi jangan menulisnya di log. Jawabannya tidak memuat ID maupun nama provider.
-
-| `state` | Arti |
-|---|---|
-| `ready` | Pelanggan bisa membayar dengan `qr_string`, dengan `virtual_account` yang berisi `bank` dan `number`, lewat `redirect_url`, atau di aplikasi OVO |
-| `preparing` | Kode, nomor, atau tautan masih dibuat, atau hasilnya sedang dicari |
-| `unavailable` | Tidak ada kode, nomor, atau tautan yang bisa dibayar |
-| `expired` | Batas waktu habis. Uang yang datang terlambat masih bisa mengubahnya menjadi `paid` |
-| `paid` | Lunas |
-
-`method` berisi `qris`, `va`, `ovo`, `dana`, atau `shopeepay` pada `ready` dan `preparing`. `redirect_url` adalah tautan ke DANA atau ShopeePay. OVO tidak punya data untuk ditampilkan, karena permintaannya masuk ke ponsel pelanggan. Pada `ready`, `expires_at` adalah akhir masa kode, nomor, tautan, atau permintaan itu. Permintaan OVO habis 15 menit setelah dibuat, dan tautan DANA dan ShopeePay 30 menit, sebelum pembayarannya kedaluwarsa.
-
-### API admin
-
-Endpoint ini dipakai oleh `payment-dashboard`. Admin dibuat lewat perintah, dan password acaknya hanya tampil satu kali. `reset-password` mengganti password dan mengakhiri semua sesi admin itu.
+To give money back, send `POST /v1/payments/{id}/refunds` with its own `Idempotency-Key`:
 
 ```bash
-gateway-service admin create <email>
-gateway-service admin reset-password <email>
+curl -i http://127.0.0.1:18080/v1/payments/$PAYMENT_ID/refunds \
+	-H "Authorization: Bearer $API_KEY" \
+	-H "Idempotency-Key: $(uuidgen)" \
+	-d '{"amount_idr":3000}'
 ```
 
-| Endpoint | Kegunaan |
+## Rules for merchants
+
+These rules prevent a lost payment, a second payment, and a second refund.
+
+- **Repeat a request with the same key.** If an answer does not arrive, or if it is 500 or 503, send the same request again with the same `Idempotency-Key`. A new key for the same order gets 409 `order_reference_used`.
+- **Do not repeat a refund request after 30 days.** The keys are deleted then. An old payment request is still refused, because one `order_reference` has only one payment. A refund does not have that protection.
+- **Deliver an order only when the payment is `paid`.** The return of the customer from a wallet proves nothing.
+- **An attempt with the status `unknown` did not fail.** The answer of the provider got lost, and the system searches for the result. Do not create another order for it.
+- **A refund with the status `unknown` may have moved the money.** Do not give the money back in another way.
+- **Money can arrive late.** An `expired` payment becomes `paid` when the customer still pays it.
+- **Check the phone number before you send an OVO payment.** The request goes to that phone at once. Every other attempt is refused until OVO reports a failure or an expiry, for at most 17 minutes.
+
+## Data for the payment page
+
+The payment page of payment-dashboard reads `GET /v1/checkout/{token}`. This endpoint is internal and is not in `openapi.yaml`. It needs no API key, because nobody can guess the token. Do not write the token to a log.
+
+| `state` | Meaning |
 |---|---|
-| `POST /v1/admin/session` | Login dengan `email` dan `password`. Jawaban 201 memuat `token` dan `expires_at` |
-| `DELETE /v1/admin/session` | Logout |
-| `GET /v1/admin/payments` | 50 pembayaran terbaru. Filter: `status`, `method`, `provider`. Jika `more` bernilai `true`, kirim ID terakhir di `after` |
-| `GET /v1/admin/payments/{id}` | Satu pembayaran |
+| `ready` | The customer can pay with `qr_string`, `virtual_account`, or `redirect_url`, or in the OVO app |
+| `preparing` | The code, the number, or the link is not there yet, or a lost one is being replaced. For OVO, the request may already be on the phone |
+| `unavailable` | There is nothing that the customer can pay with |
+| `expired` | The time is over. Late money can still change the state to `paid` |
+| `paid` | The payment is paid |
 
-Selain login, tiap permintaan memakai `Authorization: Bearer <token>`. Sesi berlaku 12 jam, dan database hanya menyimpan hash token-nya. Password disimpan sebagai hash argon2id, yang dihitung satu per satu supaya banyak login sekaligus tidak menghabiskan memori.
+- `method` is in the answer when the state is `ready` or `preparing`.
+- `expires_at` is the end of the code, the number, or the link when the state is `ready`. It can be earlier than the end of the payment.
+- `locked_until` and `server_time` are in the answer while OVO locks the payment. Calculate the remaining time from both, because the clock of the customer can be wrong.
+- The answer never contains the name of a provider or an ID.
 
-Isi pembayarannya sama dengan `/v1/payments`. Tiap percobaan ditambah `reference_id`, `provider_transaction_id`, dan `unknown_at`, yaitu waktu saat hasilnya mulai tidak diketahui.
+## API keys and admins
 
-## Konfigurasi
+Run these commands in the container of the service. In payment-platform, `make api-key` and `make admin` do it for you.
 
-Service memanggil `payment-service` lewat gRPC dengan mTLS. `TLS_DIR` harus menunjuk ke folder berisi `tls.crt`, `tls.key`, dan `ca.crt`. `CHECKOUT_URL` adalah awal alamat halaman bayar, dan token pembayaran ditambahkan di belakangnya.
+| Command | What it does |
+|---|---|
+| `/app api-key create <merchant>` | Creates an API key and shows it once |
+| `/app api-key revoke <key ID>` | Makes an API key invalid |
+| `/app admin create <email>` | Creates an admin and shows the random password once |
+| `/app admin reset-password <email>` | Replaces the password and ends every session of that admin |
 
-`DATABASE_URL` harus menunjuk ke database `payment_gateway` dengan user bernama sama. Saat mulai, service menjalankan berkas baru di `migrations/`. Database dan user-nya dibuat oleh `make databases` di payment-platform.
+The database has only hashes of the keys, the passwords, and the session tokens. A session ends after 12 hours. API keys work only for merchant endpoints, and sessions work only for `/v1/admin`.
 
-`OTEL_EXPORTER_OTLP_ENDPOINT` adalah alamat penerima trace, misalnya `http://jaeger:4317`. Jika kosong, trace tidak dikirim, tetapi log tetap memuat `trace_id`.
+The service has no rate limit, also not for logins. Do not open it to the internet without one in front of it.
+
+## Configuration
+
+| Variable | Content |
+|---|---|
+| `DATABASE_URL` | The address of the database `payment_gateway`, with the user of the same name |
+| `TLS_DIR` | The folder with `tls.crt`, `tls.key`, and `ca.crt` for the calls to `payment-service` |
+| `CHECKOUT_URL` | The start of the address of the payment page. The service adds the token to it |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | The receiver of the traces, such as `http://jaeger:4317`. If it is empty, no trace is sent |
+
+The service applies new files in `migrations/` when it starts. `make databases` in payment-platform creates the database and the user.
+
+## Develop
+
+Some tests start Postgres in a container. Without Docker, those tests are skipped.
 
 ```bash
 make test

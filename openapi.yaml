@@ -1131,7 +1131,10 @@ components:
             - `rejected`: provider menolak permintaannya.
             - `not_found`: jawabannya tidak jelas, dan provider ternyata tidak punya transaksinya.
         created_at: {type: string, format: date-time}
-        expires_at: {type: string, format: date-time}
+        expires_at:
+          type: string
+          format: date-time
+          description: Batas waktu untuk membayar percobaan ini. Untuk OVO, ini saat permintaan di ponsel berakhir, yaitu 15 menit lewat Xendit, 65 detik lewat Midtrans, dan sekitar 70 detik lewat DOKU.
     Refund:
       type: object
       required: [id, attempt_id, amount_idr, status, created_at]

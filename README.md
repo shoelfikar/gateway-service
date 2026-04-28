@@ -49,7 +49,7 @@ The payment page of payment-dashboard reads `GET /v1/checkout/{token}`. This end
 | `paid` | The payment is paid |
 
 - `method` is in the answer when the state is `ready` or `preparing`.
-- `expires_at` is the end of the code, the number, or the link when the state is `ready`. It can be earlier than the end of the payment.
+- `expires_at` is the end of the code, the number, or the link when the state is `ready`. It can be earlier than the end of the payment. For OVO, it is the end of the request on the phone, also when the state is `preparing`.
 - `locked_until` and `server_time` are in the answer while OVO locks the payment. Calculate the remaining time from both, because the clock of the customer can be wrong.
 - The answer never contains the name of a provider or an ID.
 

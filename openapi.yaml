@@ -47,6 +47,9 @@ tags:
   - name: "Admin: tinjauan"
     x-displayName: Tinjauan
     description: Uang yang masuk tetapi tidak melunasi pembayaran.
+  - name: "Admin: provider"
+    x-displayName: Provider
+    description: Provider yang dipakai tiap metode, dan urutannya.
 
 paths:
   /v1/payments:
@@ -746,6 +749,121 @@ paths:
         "503":
           $ref: "#/components/responses/Unavailable"
 
+  /v1/admin/methods:
+    get:
+      operationId: adminListMethods
+      tags: ["Admin: provider"]
+      summary: Lihat pengaturan provider
+      description: |
+        Pembayaran baru memakai provider pertama di `providers` yang `payments`-nya menyala. Kredensial provider tidak pernah ikut di jawaban.
+      security:
+        - adminSession: []
+      responses:
+        "200":
+          description: Semua metode beserta ketiga provider-nya.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [methods]
+                properties:
+                  methods:
+                    type: array
+                    items: {$ref: "#/components/schemas/MethodSettings"}
+              examples:
+                one:
+                  value:
+                    methods:
+                      - method: dana
+                        providers:
+                          - {provider: doku, payments: true, refunds: true, has_credentials: true, supports_refunds: true, supports_partial_refunds: true}
+                          - {provider: xendit, payments: true, refunds: true, has_credentials: true, supports_refunds: true, supports_partial_refunds: true}
+                          - {provider: midtrans, payments: false, refunds: false, has_credentials: false, supports_refunds: true, supports_partial_refunds: true}
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/admin/methods/{method}:
+    post:
+      operationId: adminUpdateMethod
+      tags: ["Admin: provider"]
+      summary: Ubah pengaturan provider
+      description: |
+        Mengganti urutan dan semua pilihan untuk satu metode. Kirim ketiga provider, masing-masing satu kali, dalam urutan yang baru. Jika dua admin mengubah metode yang sama, yang terakhir berlaku.
+
+        Perubahan hanya berlaku untuk pembayaran dan refund baru. Pembayaran yang sudah berjalan tetap di provider-nya. Jika semua `payments` mati, pembayaran baru dengan metode ini dijawab `providers_unavailable`.
+      security:
+        - adminSession: []
+      parameters:
+        - name: method
+          in: path
+          required: true
+          schema: {$ref: "#/components/schemas/Method"}
+          example: dana
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMethod"
+            examples:
+              order:
+                value:
+                  providers:
+                    - {provider: xendit, payments: true, refunds: true}
+                    - {provider: doku, payments: true, refunds: true}
+                    - {provider: midtrans, payments: false, refunds: false}
+      responses:
+        "200":
+          description: Pengaturan yang baru.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MethodSettings"
+              examples:
+                order:
+                  value:
+                    method: dana
+                    providers:
+                      - {provider: xendit, payments: true, refunds: true, has_credentials: true, supports_refunds: true, supports_partial_refunds: true}
+                      - {provider: doku, payments: true, refunds: true, has_credentials: true, supports_refunds: true, supports_partial_refunds: true}
+                      - {provider: midtrans, payments: false, refunds: false, has_credentials: false, supports_refunds: true, supports_partial_refunds: true}
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: |
+            - `not_found`: tidak ada metode dengan nama ini.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [not_found]}
+        "422":
+          description: |
+            - `not_supported`: yang dinyalakan tidak bisa berjalan, karena provider-nya belum punya kredensial untuk metode ini atau metodenya tidak mendukung refund. Tidak ada yang berubah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [not_supported]}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
 webhooks:
   payment.paid:
     post:
@@ -910,6 +1028,7 @@ components:
         - `attempt_id_required`: beberapa percobaan lunas. Pilih salah satu dengan `attempt_id`.
         - `refund_too_large`: jumlahnya melebihi sisa yang bisa dikembalikan.
         - `full_refund_only`: provider hanya mengembalikan seluruh jumlahnya. Ini berlaku untuk ShopeePay lewat Midtrans.
+        - `refunds_off`: admin mematikan refund untuk metode dan provider ini.
       content:
         application/json:
           schema:
@@ -918,7 +1037,7 @@ components:
               - properties:
                   error:
                     properties:
-                      code: {enum: [idempotency_key_reused, not_refundable, attempt_id_required, refund_too_large, full_refund_only]}
+                      code: {enum: [idempotency_key_reused, not_refundable, attempt_id_required, refund_too_large, full_refund_only, refunds_off]}
     InvalidLogin:
       description: |
         - `invalid_request`: isinya bukan JSON dengan `email` dan `password`, atau lebih dari 4 KB.
@@ -1200,6 +1319,41 @@ components:
       additionalProperties: false
       properties:
         note: {$ref: "#/components/schemas/Note"}
+    MethodSettings:
+      type: object
+      required: [method, providers]
+      properties:
+        method: {$ref: "#/components/schemas/Method"}
+        providers:
+          type: array
+          description: Ketiga provider, dalam urutan yang dicoba.
+          items:
+            type: object
+            required: [provider, payments, refunds, has_credentials, supports_refunds, supports_partial_refunds]
+            properties:
+              provider: {$ref: "#/components/schemas/Provider"}
+              payments: {type: boolean, description: Pembayaran baru boleh memakai provider ini.}
+              refunds: {type: boolean, description: "Refund baru boleh dibuat di provider ini, juga untuk pembayaran lama."}
+              has_credentials: {type: boolean, description: "Tanpa kredensial, provider ini dilewati dan tidak bisa dinyalakan."}
+              supports_refunds: {type: boolean, description: Refund untuk metode ini tersedia di provider ini.}
+              supports_partial_refunds: {type: boolean, description: "Jika tidak, hanya seluruh jumlahnya yang bisa dikembalikan."}
+    UpdateMethod:
+      type: object
+      required: [providers]
+      additionalProperties: false
+      properties:
+        providers:
+          type: array
+          minItems: 3
+          maxItems: 3
+          items:
+            type: object
+            required: [provider, payments, refunds]
+            additionalProperties: false
+            properties:
+              provider: {$ref: "#/components/schemas/Provider"}
+              payments: {type: boolean}
+              refunds: {type: boolean}
     AdminPayment:
       allOf:
         - $ref: "#/components/schemas/Payment"

@@ -41,6 +41,7 @@ type payments struct {
 	closed        *paymentv1.AdminCloseReviewRequest
 	replayed      bool
 	err           error
+	providers     providers
 }
 
 var stored = &paymentv1.Payment{
@@ -139,7 +140,7 @@ func ovo(phone string) string {
 func call(t *testing.T, p *payments, method, path, body string, headers map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	mux := http.NewServeMux()
-	(&api{payments: p, admins: fakeAdmins{}, checkoutURL: "https://pay.example.com/", merchantOf: func(_ context.Context, key string) (string, error) {
+	(&api{payments: p, providers: &p.providers, admins: fakeAdmins{}, checkoutURL: "https://pay.example.com/", merchantOf: func(_ context.Context, key string) (string, error) {
 		switch key {
 		case "good":
 			return "m1", nil

@@ -22,6 +22,7 @@ import (
 
 	commonv1 "github.com/shoelfikar/payment-shared/gen/common/v1"
 	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
+	providerv1 "github.com/shoelfikar/payment-shared/gen/provider/v1"
 	"github.com/shoelfikar/payment-shared/kit/telemetry"
 )
 
@@ -53,6 +54,7 @@ type api struct {
 	merchantOf  func(ctx context.Context, key string) (string, error)
 	admins      sessions
 	payments    paymentv1.PaymentServiceClient
+	providers   providerv1.ProviderServiceClient
 	checkoutURL string // the token of the payment comes after it
 }
 
@@ -78,6 +80,8 @@ func (a *api) routes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/admin/payments/{id}/refunds/{refund}/decision", a.authenticated(a.admins.owner, a.adminDecideRefund))
 	mux.Handle("GET /v1/admin/reviews", a.authenticated(a.admins.owner, a.adminListReviews))
 	mux.Handle("POST /v1/admin/reviews/{id}/done", a.authenticated(a.admins.owner, a.adminCloseReview))
+	mux.Handle("GET /v1/admin/methods", a.authenticated(a.admins.owner, a.adminListMethods))
+	mux.Handle("POST /v1/admin/methods/{method}", a.authenticated(a.admins.owner, a.adminUpdateMethod))
 }
 
 func bearer(r *http.Request) string {
@@ -282,6 +286,9 @@ func writeCallError(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		case paymentv1.ErrorReason_ERROR_REASON_FULL_REFUND_ONLY.String():
 			writeError(w, http.StatusUnprocessableEntity, "full_refund_only", "the provider only refunds the whole amount of "+info.GetMetadata()["refundable_idr"])
+			return
+		case paymentv1.ErrorReason_ERROR_REASON_REFUNDS_OFF.String():
+			writeError(w, http.StatusUnprocessableEntity, "refunds_off", "refunds are switched off for this method at this provider")
 			return
 		case paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS.String():
 			w.Header().Set("Retry-After", "5")

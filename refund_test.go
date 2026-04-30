@@ -84,6 +84,7 @@ func TestRefundErrors(t *testing.T) {
 		"attempt_id_required":   {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_ATTEMPT_ID_REQUIRED, 422, ""},
 		"at most 7000 can":      {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUND_TOO_LARGE, 422, ""},
 		"amount of 7000":        {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_FULL_REFUND_ONLY, 422, ""},
+		"refunds_off":           {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_REFUNDS_OFF, 422, ""},
 		"refund_in_progress":    {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_IN_PROGRESS, 409, "5"},
 		"refund_not_ready":      {codes.Aborted, paymentv1.ErrorReason_ERROR_REASON_REFUND_NOT_READY, 409, "5"},
 		"handled_outside":       {codes.FailedPrecondition, paymentv1.ErrorReason_ERROR_REASON_HANDLED_OUTSIDE, 409, ""},

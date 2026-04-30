@@ -52,7 +52,7 @@ func TestCloseReview(t *testing.T) {
 	if want := (&paymentv1.AdminCloseReviewRequest{ReviewId: "review1", Note: "sent back by hand", AdminId: "admin1"}); !proto.Equal(p.closed, want) {
 		t.Errorf("sent %v", p.closed)
 	}
-	for _, bad := range []string{``, `{}`, `{"note":" "}`, `{"note":"x\u0000"}`, `{"note":"x","status":"done"}`, `{"note":"` + strings.Repeat("x", 1001) + `"}`} {
+	for _, bad := range []string{``, `{}`, `{"note":" "}`, `{"note":"x\u0000"}`, `{"note":"x","status":"done"}`, `{"note":"` + strings.Repeat("x", 1001) + `"}`, `{"note":" ` + strings.Repeat("x", 1000) + `"}`} {
 		p := &payments{}
 		if w := call(t, p, "POST", reviewPath, bad, session); w.Code != 400 || p.closed != nil {
 			t.Errorf("%.60s: got %d", bad, w.Code)

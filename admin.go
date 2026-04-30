@@ -272,8 +272,10 @@ func readNote(w http.ResponseWriter, r *http.Request, in any, note *string) bool
 		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be a JSON object with only the documented fields")
 		return false
 	}
+	// The contract counts the spaces around the note too.
+	length := utf8.RuneCountInString(*note)
 	*note = strings.TrimSpace(*note)
-	if *note == "" || utf8.RuneCountInString(*note) > 1000 || strings.ContainsRune(*note, 0) {
+	if *note == "" || length > 1000 || strings.ContainsRune(*note, 0) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "note must have 1 to 1000 characters")
 		return false
 	}

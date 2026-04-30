@@ -14,6 +14,7 @@ import (
 	"time"
 
 	paymentv1 "github.com/shoelfikar/payment-shared/gen/payment/v1"
+	providerv1 "github.com/shoelfikar/payment-shared/gen/provider/v1"
 	"github.com/shoelfikar/payment-shared/kit/db"
 	"github.com/shoelfikar/payment-shared/kit/rpc"
 	"github.com/shoelfikar/payment-shared/kit/telemetry"
@@ -56,6 +57,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer conn.Close()
+	providers, err := rpc.Dial("provider-service:9090")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer providers.Close()
 	checkout := os.Getenv("CHECKOUT_URL")
 	if checkout == "" {
 		log.Fatal("CHECKOUT_URL is empty")
@@ -64,7 +70,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := serve(ctx, l, &api{merchantOf: merchantOf(pool), admins: admins{pool}, payments: paymentv1.NewPaymentServiceClient(conn), checkoutURL: checkout}); err != nil {
+	if err := serve(ctx, l, &api{merchantOf: merchantOf(pool), admins: admins{pool}, payments: paymentv1.NewPaymentServiceClient(conn), providers: providerv1.NewProviderServiceClient(providers), checkoutURL: checkout}); err != nil {
 		log.Fatal(err)
 	}
 }

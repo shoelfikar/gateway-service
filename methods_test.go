@@ -14,10 +14,11 @@ import (
 	providerv1 "github.com/shoelfikar/payment-shared/gen/provider/v1"
 )
 
-// providers is provider-service. Only the two calls of the settings work.
+// providers is provider-service. Only the calls of the admin pages work.
 type providers struct {
 	providerv1.ProviderServiceClient
 	updated *providerv1.UpdateRoutesRequest
+	after   string
 	err     error
 }
 

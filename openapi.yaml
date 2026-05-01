@@ -864,6 +864,76 @@ paths:
         "503":
           $ref: "#/components/responses/Unavailable"
 
+  /v1/admin/audit-logs:
+    get:
+      operationId: adminListAuditLogs
+      tags: ["Admin: provider"]
+      summary: Riwayat perubahan provider
+      description: |
+        Siapa yang mengubah pengaturan dan kredensial provider, beserta nilai sebelum dan sesudahnya. Paling banyak 50 perubahan, mulai dari yang terbaru. Nilai kredensial tidak pernah dicatat, jadi yang ada hanya namanya.
+      security:
+        - adminSession: []
+      parameters:
+        - $ref: "#/components/parameters/After"
+      responses:
+        "200":
+          description: Satu halaman perubahan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audit_logs, more]
+                properties:
+                  audit_logs:
+                    type: array
+                    items: {$ref: "#/components/schemas/AuditLog"}
+                  more: {$ref: "#/components/schemas/More"}
+              examples:
+                page:
+                  value:
+                    audit_logs:
+                      - id: 01a2d8c4-51e0-7b3a-9c62-0f4d7e2b8a19
+                        created_at: "2027-01-02T10:20:31.204Z"
+                        admin_id: 01a2c4a0-1f6d-7c55-8e07-3b9a6d2f4c18
+                        admin_email: admin@example.com
+                        type: method_settings
+                        method: dana
+                        old:
+                          - {provider: doku, payments: true, refunds: true}
+                          - {provider: xendit, payments: true, refunds: true}
+                          - {provider: midtrans, payments: false, refunds: false}
+                        new:
+                          - {provider: xendit, payments: true, refunds: true}
+                          - {provider: doku, payments: true, refunds: false}
+                          - {provider: midtrans, payments: false, refunds: false}
+                      - id: 01a2d8b1-07c9-7e14-a5d3-6c1b9f8e2d40
+                        created_at: "2027-01-02T09:58:02.771Z"
+                        type: credentials
+                        provider: doku
+                        credentials:
+                          - {name: DOKU_CLIENT_ID, action: kept}
+                          - {name: DOKU_SECRET_KEY, action: replaced}
+                          - {name: DOKU_PRIVATE_KEY, action: kept}
+                    more: false
+        "401":
+          $ref: "#/components/responses/AdminUnauthorized"
+        "404":
+          description: |
+            - `not_found`: `after` bukan ID yang sah.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - properties:
+                      error:
+                        properties:
+                          code: {enum: [not_found]}
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
 webhooks:
   payment.paid:
     post:
@@ -1354,6 +1424,50 @@ components:
               provider: {$ref: "#/components/schemas/Provider"}
               payments: {type: boolean}
               refunds: {type: boolean}
+    AuditLog:
+      type: object
+      required: [id, created_at, type]
+      properties:
+        id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        admin_id: {type: string, format: uuid, description: "Tidak ada jika perubahannya dibuat di server, dari isi `.env`."}
+        admin_email: {type: string, description: Email admin itu sekarang.}
+        type:
+          type: string
+          enum: [method_settings, credentials]
+          description: |
+            - `method_settings`: urutan atau pilihan untuk satu metode. Punya `method`, `old`, dan `new`.
+            - `credentials`: kredensial satu provider. Punya `provider` dan `credentials`.
+        method: {$ref: "#/components/schemas/Method"}
+        old: {$ref: "#/components/schemas/ProviderSwitches"}
+        new: {$ref: "#/components/schemas/ProviderSwitches"}
+        provider: {$ref: "#/components/schemas/Provider"}
+        credentials:
+          type: array
+          items:
+            type: object
+            required: [name, action]
+            properties:
+              name: {type: string, description: "Nama kredensial, seperti di `.env`."}
+              action:
+                type: string
+                enum: [added, replaced, removed, kept, stored]
+                description: |
+                  - `added`: sebelumnya tidak ada.
+                  - `replaced`: nilainya diganti.
+                  - `removed`: dihapus.
+                  - `kept`: nilainya sama.
+                  - `stored`: disimpan ulang. Nilai lamanya tidak bisa dibaca karena kuncinya hilang, jadi tidak diketahui apakah nilainya sama.
+    ProviderSwitches:
+      type: array
+      description: Ketiga provider, dalam urutan yang dicoba.
+      items:
+        type: object
+        required: [provider, payments, refunds]
+        properties:
+          provider: {$ref: "#/components/schemas/Provider"}
+          payments: {type: boolean}
+          refunds: {type: boolean}
     AdminPayment:
       allOf:
         - $ref: "#/components/schemas/Payment"

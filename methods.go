@@ -107,6 +107,8 @@ var providerIDs = []commonv1.Provider{commonv1.Provider_PROVIDER_XENDIT, commonv
 
 func writeRouteError(w http.ResponseWriter, r *http.Request, err error) {
 	switch status.Code(err) {
+	case codes.NotFound:
+		writeError(w, http.StatusNotFound, "not_found", "no such entry")
 	case codes.FailedPrecondition:
 		writeError(w, http.StatusUnprocessableEntity, "not_supported", status.Convert(err).Message())
 	case codes.Unavailable, codes.DeadlineExceeded, codes.Aborted:

@@ -141,6 +141,19 @@ func (s admins) logout(ctx context.Context, token string) error {
 	return err
 }
 
+// emails returns the email of every admin by ID. There are only a few, because each
+// is made by hand.
+func (s admins) emails(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.Query(ctx, "SELECT id::text, email FROM admins")
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]string{}
+	var id, email string
+	_, err = pgx.ForEachRow(rows, []any{&id, &email}, func() error { byID[id] = email; return nil })
+	return byID, err
+}
+
 func (a *api) startSession(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()

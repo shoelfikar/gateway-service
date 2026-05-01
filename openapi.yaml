@@ -1498,6 +1498,7 @@ components:
             reference_id: {type: string, description: ID kami di provider. Pakai ini untuk mencari refund di dashboard provider.}
             provider_refund_id: {type: string, description: ID dari provider. Tidak ada sampai provider memberikannya.}
             provider_code: {type: string, description: "Kode penolakan, atau kode jawaban yang tidak jelas."}
+            admin_id: {type: string, format: uuid, description: Admin yang meminta refund ini. Tidak ada jika merchant yang memintanya.}
             decision:
               type: object
               description: Hanya ada jika admin memutuskan refund ini.

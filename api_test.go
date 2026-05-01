@@ -99,7 +99,7 @@ func (p *payments) AdminDecideRefund(_ context.Context, r *paymentv1.AdminDecide
 	p.decided = r
 	out := proto.CloneOf(stored)
 	f := proto.CloneOf(storedRefund)
-	f.Status, f.ReferenceId, f.ProviderRefundId, f.ProviderCode = r.GetStatus(), "refundref1", "rfd-1", "INELIGIBLE_TRANSACTION"
+	f.Status, f.ReferenceId, f.ProviderRefundId, f.ProviderCode, f.AdminId = r.GetStatus(), "refundref1", "rfd-1", "INELIGIBLE_TRANSACTION", "admin2"
 	f.Decision = &paymentv1.RefundDecision{AdminId: r.GetAdminId(), Status: r.GetStatus(), Note: r.GetNote(), DecidedAt: f.CreatedAt}
 	out.Refunds = []*paymentv1.Refund{f}
 	out.Attempts[0].ProviderTransactionId, out.Attempts[0].UnknownAt = "pr-1", f.CreatedAt

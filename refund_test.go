@@ -150,7 +150,7 @@ func TestDecideRefund(t *testing.T) {
 	if w.Code != 200 || !proto.Equal(p.decided, want) {
 		t.Errorf("got %d, sent %v", w.Code, p.decided)
 	}
-	const text = `"refunds":[{"id":"refund1","attempt_id":"att1","amount_idr":3000,"status":"failed","created_at":"2026-12-28T02:00:00Z","reference_id":"refundref1","provider_refund_id":"rfd-1","provider_code":"INELIGIBLE_TRANSACTION",` +
+	const text = `"refunds":[{"id":"refund1","attempt_id":"att1","amount_idr":3000,"status":"failed","created_at":"2026-12-28T02:00:00Z","reference_id":"refundref1","provider_refund_id":"rfd-1","provider_code":"INELIGIBLE_TRANSACTION","admin_id":"admin2",` +
 		`"decision":{"admin_id":"admin1","status":"failed","note":"not at the provider","decided_at":"2026-12-28T02:00:00Z"}}]`
 	if !strings.Contains(w.Body.String(), text) || !strings.Contains(w.Body.String(), `"reference_id":"ref1","provider_transaction_id":"pr-1","unknown_at":"2026-12-28T02:00:00Z","refundable_idr":0}`) {
 		t.Errorf("got %s", w.Body)
@@ -181,7 +181,7 @@ func TestDecideRefund(t *testing.T) {
 // What only an admin may see stays out of the answers to a merchant.
 func TestMerchantSeesNoDecision(t *testing.T) {
 	f := proto.CloneOf(storedRefund)
-	f.ReferenceId, f.ProviderCode, f.Decision = "secretref", "secretcode", &paymentv1.RefundDecision{AdminId: "admin1", Note: "secretnote"}
+	f.ReferenceId, f.ProviderCode, f.AdminId, f.Decision = "secretref", "secretcode", "secretadmin", &paymentv1.RefundDecision{AdminId: "admin1", Note: "secretnote"}
 	p := proto.CloneOf(stored)
 	p.Refunds = []*paymentv1.Refund{f}
 	b, err := json.Marshal((&api{}).render(p))

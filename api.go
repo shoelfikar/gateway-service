@@ -63,6 +63,7 @@ type sessions interface {
 	login(ctx context.Context, email, password string) (token string, expires time.Time, err error)
 	owner(ctx context.Context, token string) (adminID string, err error)
 	logout(ctx context.Context, token string) error
+	emails(ctx context.Context) (byID map[string]string, err error)
 }
 
 func (a *api) routes(mux *http.ServeMux) {
@@ -82,6 +83,7 @@ func (a *api) routes(mux *http.ServeMux) {
 	mux.Handle("POST /v1/admin/reviews/{id}/done", a.authenticated(a.admins.owner, a.adminCloseReview))
 	mux.Handle("GET /v1/admin/methods", a.authenticated(a.admins.owner, a.adminListMethods))
 	mux.Handle("POST /v1/admin/methods/{method}", a.authenticated(a.admins.owner, a.adminUpdateMethod))
+	mux.Handle("GET /v1/admin/audit-logs", a.authenticated(a.admins.owner, a.adminListAuditLogs))
 }
 
 func bearer(r *http.Request) string {

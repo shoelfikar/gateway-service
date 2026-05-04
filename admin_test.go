@@ -36,6 +36,10 @@ func (fakeAdmins) owner(_ context.Context, token string) (string, error) {
 	return "admin1", nil
 }
 
+func (fakeAdmins) emails(context.Context) (map[string]string, error) {
+	return map[string]string{"admin1": "a@example.com"}, nil
+}
+
 func (fakeAdmins) logout(_ context.Context, token string) error {
 	if token == "broken" {
 		return errors.New("no database")
@@ -140,6 +144,11 @@ func TestAdmins(t *testing.T) {
 	first, second, others := login("admin@example.com", password), login("ADMIN@example.com", password), login("other@example.com", other)
 	if !valid(first) || !valid(second) || !valid(others) || valid("") || valid("wrong") {
 		t.Error("only the tokens of a login may be valid")
+	}
+	if id, err := s.owner(t.Context(), first); err != nil {
+		t.Error(err)
+	} else if byID, err := s.emails(t.Context()); err != nil || len(byID) != 2 || byID[id] != "admin@example.com" {
+		t.Errorf("emails: got %v, %v", byID, err)
 	}
 	for _, c := range [][2]string{{"admin@example.com", other}, {"admin@example.com", ""}, {"nobody@example.com", password}, {"nobody@example.com", ""}, {"", ""}} {
 		if token, _, err := s.login(t.Context(), c[0], c[1]); !errors.Is(err, errBadLogin) || token != "" {

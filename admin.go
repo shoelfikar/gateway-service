@@ -141,6 +141,19 @@ func (s admins) logout(ctx context.Context, token string) error {
 	return err
 }
 
+// emails returns the email of every admin by ID. There are only a few, because each
+// is made by hand.
+func (s admins) emails(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.Query(ctx, "SELECT id::text, email FROM admins")
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]string{}
+	var id, email string
+	_, err = pgx.ForEachRow(rows, []any{&id, &email}, func() error { byID[id] = email; return nil })
+	return byID, err
+}
+
 func (a *api) startSession(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -377,6 +390,7 @@ type adminRefundJSON struct {
 	ReferenceID      string        `json:"reference_id"`
 	ProviderRefundID string        `json:"provider_refund_id,omitempty"`
 	ProviderCode     string        `json:"provider_code,omitempty"`
+	AdminID          string        `json:"admin_id,omitempty"`
 	Decision         *decisionJSON `json:"decision,omitempty"`
 }
 
@@ -405,7 +419,7 @@ func (a *api) renderAdmin(p *paymentv1.Payment) adminPaymentJSON {
 		out.Attempts = append(out.Attempts, j)
 	}
 	for _, f := range p.GetRefunds() {
-		j := adminRefundJSON{refundJSON: renderRefund(f), ReferenceID: f.GetReferenceId(), ProviderRefundID: f.GetProviderRefundId(), ProviderCode: f.GetProviderCode()}
+		j := adminRefundJSON{refundJSON: renderRefund(f), ReferenceID: f.GetReferenceId(), ProviderRefundID: f.GetProviderRefundId(), ProviderCode: f.GetProviderCode(), AdminID: f.GetAdminId()}
 		if d := f.GetDecision(); d != nil {
 			j.Decision = &decisionJSON{d.GetAdminId(), enumName(d.GetStatus(), "REFUND_STATUS_"), d.GetNote(), d.GetDecidedAt().AsTime()}
 		}
